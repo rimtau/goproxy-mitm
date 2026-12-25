@@ -17,7 +17,9 @@ Yêu cầu đầy đủ nằm trong `SPEC.md`. Đọc phần liên quan trước
 - `internal/ca`: tạo, lưu CA và cấp chứng chỉ cho từng host
 - `internal/upstream`: chọn rule và mở kết nối; mọi kết nối ra ngoài phải đi qua đây
 - `internal/proxy`: nhận client, CONNECT, giải mã TLS, chuyển tiếp HTTP
-- `internal/capture`: ghi flow, che dữ liệu nhạy cảm
+- `internal/capture`: ghi flow, che dữ liệu nhạy cảm, xoay file
+- `internal/flowview`: đọc, giải nén và in flow cho lệnh `flows`
+- `internal/private`: tạo, kiểm tra và khóa file chỉ user hiện tại đọc được
 
 ## Cách làm việc
 
