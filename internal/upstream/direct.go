@@ -4,9 +4,19 @@ package upstream
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
+	"sync/atomic"
+	"syscall"
 	"time"
+)
+
+const (
+	defaultDialTimeout           = 10 * time.Second
+	defaultResponseHeaderTimeout = 2 * time.Minute
+	idleConnTimeout              = 90 * time.Second
 )
 
 // ErrLoop cho biết đích của kết nối là chính proxy.
@@ -18,30 +28,91 @@ type DialError struct {
 	Err  error
 }
 
-func (e *DialError) Error() string { return "not implemented" }
+func (e *DialError) Error() string {
+	return fmt.Sprintf("server: cannot connect to %s: %v", e.Addr, e.Err)
+}
 
 func (e *DialError) Unwrap() error { return e.Err }
 
-// Options cấu hình kết nối trực tiếp.
+// Options cấu hình kết nối trực tiếp. Timeout bằng 0 dùng mặc định.
 type Options struct {
+	// Self là địa chỉ proxy đang nghe, dùng để chặn vòng lặp.
 	Self                  net.Addr
 	DialTimeout           time.Duration
 	ResponseHeaderTimeout time.Duration
 }
 
 // Direct kết nối thẳng tới server đích, không qua proxy nào.
-type Direct struct{}
+type Direct struct {
+	self        netip.AddrPort
+	dialTimeout time.Duration
+	transport   *http.Transport
+}
 
-var errNotImplemented = errors.New("not implemented")
+// NewDirect tạo Direct. Gọi Close khi không dùng nữa.
+func NewDirect(opts Options) *Direct {
+	d := &Direct{dialTimeout: opts.DialTimeout}
+	if d.dialTimeout == 0 {
+		d.dialTimeout = defaultDialTimeout
+	}
+	if a, ok := opts.Self.(*net.TCPAddr); ok {
+		ap := a.AddrPort()
+		d.self = netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
+	}
+	headerTimeout := opts.ResponseHeaderTimeout
+	if headerTimeout == 0 {
+		headerTimeout = defaultResponseHeaderTimeout
+	}
+	// Không đặt Proxy, nên biến môi trường HTTP_PROXY không có tác dụng.
+	d.transport = &http.Transport{
+		DialContext:           d.DialContext,
+		DisableCompression:    true,
+		ResponseHeaderTimeout: headerTimeout,
+		MaxIdleConns:          100,
+		IdleConnTimeout:       idleConnTimeout,
+	}
+	return d
+}
 
-func NewDirect(opts Options) *Direct { return &Direct{} }
-
+// DialContext mở kết nối tới addr. Lỗi trả về luôn là *DialError.
 func (d *Direct) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	return nil, errNotImplemented
+	var loop atomic.Bool
+	dialer := net.Dialer{
+		Timeout: d.dialTimeout,
+		// Chạy sau khi phân giải DNS, nên so sánh được với IP thật sự sẽ kết nối.
+		Control: func(_, address string, _ syscall.RawConn) error {
+			if d.isSelf(address) {
+				loop.Store(true)
+				return ErrLoop
+			}
+			return nil
+		},
+	}
+	conn, err := dialer.DialContext(ctx, network, addr)
+	if err != nil {
+		// Một tên có thể có nhiều IP; Dialer chỉ trả lỗi của IP đầu tiên.
+		if loop.Load() {
+			err = ErrLoop
+		}
+		return nil, &DialError{Addr: addr, Err: err}
+	}
+	return conn, nil
 }
 
+func (d *Direct) isSelf(address string) bool {
+	ap, err := netip.ParseAddrPort(address)
+	if err != nil || !d.self.IsValid() || ap.Port() != d.self.Port() {
+		return false
+	}
+	// Kết nối tới 0.0.0.0 hoặc :: thực chất là tới localhost.
+	ip := ap.Addr().Unmap()
+	return ip == d.self.Addr() || ip.IsUnspecified()
+}
+
+// RoundTrip gửi một request HTTP tới server đích.
 func (d *Direct) RoundTrip(req *http.Request) (*http.Response, error) {
-	return nil, errNotImplemented
+	return d.transport.RoundTrip(req)
 }
 
-func (d *Direct) Close() {}
+// Close đóng các kết nối đang rảnh.
+func (d *Direct) Close() { d.transport.CloseIdleConnections() }
