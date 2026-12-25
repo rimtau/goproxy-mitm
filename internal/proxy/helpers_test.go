@@ -24,6 +24,8 @@ type options struct {
 	halfClose      time.Duration
 	responseHeader time.Duration
 	wrap           func(*upstream.Direct) proxy.Upstream // thay Upstream trong test
+	router         *upstream.RouterConfig                // đi qua Router thay vì Direct
+	log            io.Writer                             // nhận log mức Debug
 }
 
 type testProxy struct {
@@ -42,9 +44,24 @@ func startProxy(t *testing.T, o options) *testProxy {
 	if o.wrap != nil {
 		dialer = o.wrap(up)
 	}
+	if o.router != nil {
+		cfg := *o.router
+		cfg.Self = ln.Addr()
+		router, err := upstream.NewRouter(cfg)
+		if err != nil {
+			ln.Close()
+			t.Fatal(err)
+		}
+		t.Cleanup(router.Close)
+		dialer = router
+	}
+	logger := slog.New(slog.DiscardHandler)
+	if o.log != nil {
+		logger = slog.New(slog.NewTextHandler(o.log, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	}
 	srv := proxy.New(proxy.Config{
 		Upstream:         dialer,
-		Logger:           slog.New(slog.DiscardHandler),
+		Logger:           logger,
 		HalfCloseTimeout: o.halfClose,
 	})
 	done := make(chan struct{})
