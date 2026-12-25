@@ -53,6 +53,7 @@ func newProxied(cfg Proxy, opts Options, d *dialer) (*proxied, error) {
 	default:
 		return nil, fmt.Errorf("unsupported scheme %q", cfg.Scheme)
 	}
+	p.transport.DisableKeepAlives = cfg.NoReuse
 	return p, nil
 }
 

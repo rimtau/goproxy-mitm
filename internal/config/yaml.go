@@ -161,6 +161,14 @@ func checkString(n *yaml.Node, path string) error {
 
 func checkStrings(n *yaml.Node, path string) error { return eachItem(n, path, checkString) }
 
+func readBool(n *yaml.Node, path string) (bool, error) {
+	var v bool
+	if n.Kind != yaml.ScalarNode || n.ShortTag() != "!!bool" || n.Decode(&v) != nil {
+		return false, errAt(n, path, "must be true or false")
+	}
+	return v, nil
+}
+
 func checkSize(n *yaml.Node, path string) error {
 	if n.Kind == yaml.ScalarNode && n.ShortTag() == "!!int" {
 		if v, err := strconv.ParseInt(n.Value, 10, 64); err == nil && v >= 0 {
