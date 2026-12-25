@@ -9,18 +9,26 @@ import (
 	"github.com/rimtau/goproxy-mitm/internal/upstream"
 )
 
-// summaryWriter ghi nhận những gì đã gửi cho client, để in dòng tóm tắt.
+// summaryWriter ghi nhận những gì đã gửi cho client, để in dòng tóm tắt. Nó cũng bỏ header
+// Alt-Svc, vì client theo header này sẽ chuyển sang HTTP/3 và đi vòng qua proxy.
 type summaryWriter struct {
 	http.ResponseWriter
 	status int
 	bytes  int64
 	head   bool // response của HEAD không có body
 	skip   bool // không in: các request bên trong tự có dòng riêng
+
+	keepAltSvc bool // host passthrough: giữ nguyên response
 }
 
 func (w *summaryWriter) WriteHeader(status int) {
 	if w.status == 0 && status >= 200 {
 		w.status = status
+	}
+	// Làm ở đây thay vì ModifyResponse để gồm cả response 1xx. Bộ ghi flow giữ bản sao
+	// riêng của header nên vẫn có giá trị gốc.
+	if !w.keepAltSvc {
+		w.Header().Del("Alt-Svc")
 	}
 	w.ResponseWriter.WriteHeader(status)
 }

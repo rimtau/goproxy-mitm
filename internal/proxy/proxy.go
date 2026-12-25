@@ -194,6 +194,7 @@ func (s *Server) handle(w *summaryWriter, r *http.Request) {
 	case r.URL.Scheme != "http" || r.URL.Host == "":
 		s.badRequest(w, "client: this is an HTTP proxy; send an absolute http:// URL or use CONNECT")
 	default:
+		w.keepAltSvc = s.never.Match(r.URL.Hostname())
 		s.forward(w, r, s.pickTransport(s.upstream, s.transport, r, r.URL.Hostname()))
 	}
 }
