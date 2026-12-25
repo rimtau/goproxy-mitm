@@ -182,6 +182,7 @@ type fakeProxy struct {
 	pool     *x509.CertPool
 	accepts  syncList[string]
 	requests syncList[proxyRequest]
+	ignored  syncBuffer // dữ liệu nhận được khi proxy đang treo
 	ln       net.Listener
 	mu       sync.Mutex
 	conns    []net.Conn
@@ -239,7 +240,7 @@ func (p *fakeProxy) serve(c net.Conn) {
 	case modeClose:
 		return
 	case modeHang:
-		io.Copy(io.Discard, c)
+		io.Copy(&p.ignored, c)
 		return
 	}
 	if p.tls != nil {
@@ -250,7 +251,7 @@ func (p *fakeProxy) serve(c net.Conn) {
 		c = tc
 	}
 	if p.mode == modeHangReply {
-		io.Copy(io.Discard, c)
+		io.Copy(&p.ignored, c)
 		return
 	}
 	if strings.HasPrefix(p.scheme, "socks") {
@@ -275,7 +276,8 @@ func (p *fakeProxy) serveHTTP(c net.Conn) {
 		p.requests.add(proxyRequest{method: req.Method, uri: req.RequestURI, auth: auth})
 		echo := strings.Join(auth, ",") + p.pass
 		if p.mode == modeEchoStatus {
-			io.WriteString(c, "RAC "+echo+"\r\n\r\n")
+			// Không có dấu cách thì net/http chép nguyên dòng này vào thông báo lỗi.
+			io.WriteString(c, strings.ReplaceAll(echo, " ", "_")+"\r\n\r\n")
 			return
 		}
 		if p.user != "" && !slices.Equal(auth, []string{basicAuth(p.user, p.pass)}) {

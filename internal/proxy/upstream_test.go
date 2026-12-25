@@ -403,16 +403,18 @@ func TestClientAbortDuringUpstreamHandshake(t *testing.T) {
 		px := (&fakeProxy{scheme: scheme, mode: modeHangReply}).start(t)
 		e := startVia(t, upstream.Options{}, nil, px.upstream("office")) // timeout mặc định rất dài
 		checkNoLeak(t, func() {
-			n := len(px.accepts.all())
+			// Kết nối cũ trong pool có thể được dùng lại, nên dữ liệu mới cũng tính.
+			activity := func() int { return len(px.accepts.all()) + len(px.ignored.String()) }
+			n := activity()
 			c := e.dial(t)
 			if kind == "http" {
 				io.WriteString(c, "GET http://"+tg.named()+"/ HTTP/1.1\r\nHost: x\r\n\r\n")
 			} else {
 				io.WriteString(c, "CONNECT "+tg.named()+" HTTP/1.1\r\nHost: x\r\n\r\n")
 			}
-			for deadline := time.Now().Add(wait); len(px.accepts.all()) == n; time.Sleep(time.Millisecond) {
+			for deadline := time.Now().Add(wait); activity() == n; time.Sleep(time.Millisecond) {
 				if time.Now().After(deadline) {
-					t.Fatal("proxy never saw a connection")
+					t.Fatal("proxy never saw the request")
 				}
 			}
 			c.Close()

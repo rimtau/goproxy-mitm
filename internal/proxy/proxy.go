@@ -127,9 +127,12 @@ func (s *Server) upstreamError(w http.ResponseWriter, r *http.Request, err error
 	if errors.Is(err, upstream.ErrLoop) {
 		status = http.StatusLoopDetected
 	}
-	msg := err.Error()
-	if _, ok := errors.AsType[*upstream.DialError](err); !ok {
-		msg = "server: " + msg
+	// http.Transport có thể bọc thêm lỗi; lấy đúng lỗi đã ghi rõ chặng.
+	msg := "server: " + err.Error()
+	if e, ok := errors.AsType[*upstream.DialError](err); ok {
+		msg = e.Error()
+	} else if e, ok := errors.AsType[*upstream.ProxyError](err); ok {
+		msg = e.Error()
 	}
 	s.log.Warn("request failed", "method", r.Method, "host", r.URL.Host, "status", status, "err", msg)
 	http.Error(w, msg, status)

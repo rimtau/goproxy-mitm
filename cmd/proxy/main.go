@@ -13,9 +13,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/rimtau/goproxy-mitm/internal/config"
 	"github.com/rimtau/goproxy-mitm/internal/proxy"
 	"github.com/rimtau/goproxy-mitm/internal/upstream"
 )
+
+const defaultListen = "127.0.0.1:8080"
 
 // shutdownGrace là thời gian chờ các request đang chạy khi tắt chương trình.
 const shutdownGrace = 5 * time.Second
@@ -33,12 +36,19 @@ func main() {
 	}
 }
 
+// isSet cho biết cờ name có được ghi trên dòng lệnh không.
+func isSet(fs *flag.FlagSet, name string) bool {
+	set := false
+	fs.Visit(func(f *flag.Flag) { set = set || f.Name == name })
+	return set
+}
+
 // run chạy proxy cho tới khi ctx bị hủy.
 func run(ctx context.Context, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("proxy", flag.ContinueOnError)
 	fs.SetOutput(out)
-	listen := fs.String("listen", "127.0.0.1:8080", "loopback address to listen on")
-	fs.String("config", "", "YAML config file") // KHUNG: chưa dùng
+	listen := fs.String("listen", defaultListen, "loopback address to listen on; overrides the config file")
+	configPath := fs.String("config", "", "YAML config file; without it every connection is direct")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -46,12 +56,41 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
 
+	cfg := &config.Config{Default: upstream.DirectName}
+	if *configPath != "" {
+		var err error
+		if cfg, err = config.Load(*configPath, os.LookupEnv); err != nil {
+			return err
+		}
+		if cfg.Listen != "" {
+			// Kiểm tra cả khi -listen ghi đè, để lỗi trong file không bị che đi.
+			if err := proxy.CheckListenAddr(cfg.Listen); err != nil {
+				return fmt.Errorf("config: listen: %w", err)
+			}
+			if !isSet(fs, "listen") {
+				*listen = cfg.Listen
+			}
+		}
+	}
+
 	ln, err := proxy.Listen(*listen)
 	if err != nil {
 		return err
 	}
-	up := upstream.NewDirect(upstream.Options{Self: ln.Addr()})
+	up, err := upstream.NewRouter(upstream.RouterConfig{
+		Options: upstream.Options{Self: ln.Addr()},
+		Proxies: cfg.Upstreams,
+		Rules:   cfg.Rules,
+		Default: cfg.Default,
+	})
+	if err != nil {
+		ln.Close()
+		return fmt.Errorf("config: %w", err)
+	}
 	defer up.Close()
+	for _, w := range cfg.Warnings {
+		fmt.Fprintln(out, "warning:", w)
+	}
 	srv := proxy.New(proxy.Config{
 		Upstream: up,
 		Logger:   slog.New(slog.NewTextHandler(out, nil)),
