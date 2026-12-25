@@ -34,24 +34,34 @@ func (e *DialError) Error() string {
 
 func (e *DialError) Unwrap() error { return e.Err }
 
-// Options cấu hình kết nối trực tiếp. Timeout bằng 0 dùng mặc định.
+// Options cấu hình việc mở kết nối. Timeout bằng 0 dùng mặc định.
 type Options struct {
 	// Self là địa chỉ proxy đang nghe, dùng để chặn vòng lặp.
 	Self                  net.Addr
 	DialTimeout           time.Duration
 	ResponseHeaderTimeout time.Duration
+	// ProxyTLSTimeout là hạn cho TLS handshake với upstream https://.
+	ProxyTLSTimeout time.Duration
+	// ProxyReplyTimeout là hạn chờ proxy trả lời CONNECT hoặc SOCKS5.
+	ProxyReplyTimeout time.Duration
+	// Resolver phân giải DNS tại local. nil là resolver của hệ thống.
+	Resolver *net.Resolver
+	// OnDial, nếu có, được gọi với ip:port của mỗi socket sắp kết nối.
+	OnDial func(address string)
 }
 
 // Direct kết nối thẳng tới server đích, không qua proxy nào.
 type Direct struct {
 	self        netip.AddrPort
 	dialTimeout time.Duration
+	resolver    *net.Resolver
+	onDial      func(string)
 	transport   *http.Transport
 }
 
 // NewDirect tạo Direct. Gọi Close khi không dùng nữa.
 func NewDirect(opts Options) *Direct {
-	d := &Direct{dialTimeout: opts.DialTimeout}
+	d := &Direct{dialTimeout: opts.DialTimeout, resolver: opts.Resolver, onDial: opts.OnDial}
 	if d.dialTimeout == 0 {
 		d.dialTimeout = defaultDialTimeout
 	}
@@ -78,12 +88,16 @@ func NewDirect(opts Options) *Direct {
 func (d *Direct) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 	var loop atomic.Bool
 	dialer := net.Dialer{
-		Timeout: d.dialTimeout,
+		Timeout:  d.dialTimeout,
+		Resolver: d.resolver,
 		// Chạy sau khi phân giải DNS, nên so sánh được với IP thật sự sẽ kết nối.
 		Control: func(_, address string, _ syscall.RawConn) error {
 			if d.isSelf(address) {
 				loop.Store(true)
 				return ErrLoop
+			}
+			if d.onDial != nil {
+				d.onDial(address)
 			}
 			return nil
 		},

@@ -38,6 +38,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("proxy", flag.ContinueOnError)
 	fs.SetOutput(out)
 	listen := fs.String("listen", "127.0.0.1:8080", "loopback address to listen on")
+	fs.String("config", "", "YAML config file") // KHUNG: chưa dùng
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
