@@ -131,7 +131,7 @@ func (d *fakeDNS) serve(c net.Conn) {
 		return
 	}
 	q := m.Questions[0]
-	name := strings.TrimSuffix(q.Name.String(), ".")
+	name := strings.ToLower(strings.TrimSuffix(q.Name.String(), "."))
 	d.queries.add(name)
 	m.Response = true
 	m.Additionals = nil

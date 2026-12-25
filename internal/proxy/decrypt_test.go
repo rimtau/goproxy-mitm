@@ -1,7 +1,6 @@
 package proxy_test
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -12,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -276,10 +276,10 @@ func TestDecryptReplacesStaleConnection(t *testing.T) {
 	real := newPKI(t)
 	o := newOrigin(t, "", goodCert(t, real, targetName), okHandler)
 	first := make(chan struct{})
-	seen := false
+	var seen atomic.Bool
 	front := tcpServer(t, func(c *net.TCPConn) {
-		if !seen {
-			seen = true
+		if !seen.Swap(true) {
+			time.Sleep(200 * time.Millisecond) // đợi client bắt tay xong với proxy
 			c.Close()
 			close(first)
 			return
@@ -290,13 +290,9 @@ func TestDecryptReplacesStaleConnection(t *testing.T) {
 		}
 	})
 	e := startDecrypt(t, decryptOptions{real: real})
-	c := e.dial(t)
 	_, port, _ := net.SplitHostPort(front)
-	addr := net.JoinHostPort(targetName, port)
-	// ClientHello đi liền sau CONNECT, để proxy không coi đây là tunnel đã chết.
-	io.WriteString(c, "CONNECT "+addr+" HTTP/1.1\r\nHost: x\r\n\r\n")
-	tc := tls.Client(&skipReply{Conn: c}, &tls.Config{ServerName: targetName, RootCAs: e.pool})
-	if err := tc.Handshake(); err != nil {
+	tc, err := e.tls(t, net.JoinHostPort(targetName, port), &tls.Config{ServerName: targetName, RootCAs: e.pool})
+	if err != nil {
 		t.Fatal(err)
 	}
 	recv(t, first, "server to close the first connection")
@@ -304,30 +300,6 @@ func TestDecryptReplacesStaleConnection(t *testing.T) {
 	if resp, body := roundTrip(t, tc, "GET / HTTP/1.1\r\nHost: x\r\n\r\n"); resp.StatusCode != 200 {
 		t.Errorf("got %d %q", resp.StatusCode, body)
 	}
-}
-
-// skipReply bỏ qua phản hồi CONNECT ở đầu luồng đọc.
-type skipReply struct {
-	net.Conn
-	done bool
-}
-
-func (c *skipReply) Read(b []byte) (int, error) {
-	if !c.done {
-		var got []byte
-		one := make([]byte, 1)
-		for !bytes.HasSuffix(got, []byte("\r\n\r\n")) {
-			if _, err := io.ReadFull(c.Conn, one); err != nil {
-				return 0, err
-			}
-			got = append(got, one[0])
-		}
-		if !bytes.HasPrefix(got, []byte("HTTP/1.1 200")) {
-			return 0, fmt.Errorf("CONNECT: %q", got)
-		}
-		c.done = true
-	}
-	return c.Conn.Read(b)
 }
 
 func TestDecryptWebSocketIsRefusedClearly(t *testing.T) {
@@ -419,7 +391,8 @@ func TestDecryptedContentNeverReachesLog(t *testing.T) {
 				tc.before()
 			}
 			io.WriteString(c, secretRequest(tc.connection))
-			c.CloseWrite()
+			// Không đóng chiều ghi: proxy sẽ coi là client đã bỏ đi và không ghi lỗi.
+			c.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
 			io.Copy(io.Discard, c)
 			c.Close()
 			if tc.logged != "" {

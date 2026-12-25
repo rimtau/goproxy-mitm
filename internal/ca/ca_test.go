@@ -23,8 +23,6 @@ import (
 	"github.com/rimtau/goproxy-mitm/internal/ca/catest"
 )
 
-const day = 24 * time.Hour
-
 func newDir(t *testing.T) string { return filepath.Join(t.TempDir(), "app", "ca") }
 
 func open(t *testing.T, dir string) *Authority {

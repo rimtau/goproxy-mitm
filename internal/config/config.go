@@ -72,14 +72,13 @@ func (l *loader) root(n *yaml.Node) error {
 		"rules":     func(n *yaml.Node, path string) error { return eachItem(n, path, l.rule) },
 		"default":   l.def.read,
 		"tls": func(n *yaml.Node, path string) error {
-			l.warn("tls", "M3")
 			return fields(n, path, map[string]func(*yaml.Node, string) error{
-				"passthrough":    checkStrings,
-				"insecure_hosts": checkStrings,
+				"passthrough":    func(n *yaml.Node, path string) error { return eachItem(n, path, l.passthrough) },
+				"insecure_hosts": func(n *yaml.Node, path string) error { return eachItem(n, path, l.insecureHost) },
 			})
 		},
 		"capture": func(n *yaml.Node, path string) error {
-			l.warn("capture", "M5")
+			l.cfg.Warnings = append(l.cfg.Warnings, "capture settings have no effect yet (planned for M5)")
 			return fields(n, path, map[string]func(*yaml.Node, string) error{
 				"file":           checkString,
 				"max_body_bytes": checkSize,
@@ -89,8 +88,31 @@ func (l *loader) root(n *yaml.Node) error {
 	})
 }
 
-func (l *loader) warn(section, milestone string) {
-	l.cfg.Warnings = append(l.cfg.Warnings, section+" settings have no effect yet (planned for "+milestone+")")
+func (l *loader) passthrough(n *yaml.Node, path string) error {
+	host, err := readString(n, path)
+	if err != nil {
+		return err
+	}
+	if host != "*" {
+		if err := upstream.CheckHostPattern(host); err != nil {
+			return errAt(n, path, "%v", err)
+		}
+	}
+	l.cfg.Passthrough = append(l.cfg.Passthrough, host)
+	return nil
+}
+
+func (l *loader) insecureHost(n *yaml.Node, path string) error {
+	host, err := readString(n, path)
+	if err != nil {
+		return err
+	}
+	if err := upstream.CheckHostPattern(host); err != nil {
+		return errAt(n, path, "%v", err)
+	}
+	l.cfg.InsecureHosts = append(l.cfg.InsecureHosts, host)
+	l.cfg.Warnings = append(l.cfg.Warnings, "tls.insecure_hosts: server certificates are NOT checked for "+host)
+	return nil
 }
 
 // checkNames kiểm tra default và upstream của các rule, sau khi đã biết mọi tên.
