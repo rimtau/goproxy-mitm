@@ -133,6 +133,7 @@ capture:
 - Client ngắt giữa chừng thì hủy request phía server.
 - Phát hiện request trỏ về chính proxy để tránh vòng lặp.
 - Hạn chế đã biết: `net/http` không giữ nguyên thứ tự và kiểu chữ hoa/thường của header.
+- Hạn chế đã biết: khi server gửi `Connection: close, X-Hop`, `net/http` xóa header `Connection` trước khi proxy đọc được, nên `X-Hop` vẫn tới client. Các hop-by-hop header chuẩn vẫn bị xóa.
 
 ## 8. Các mốc và tiêu chí xong
 
