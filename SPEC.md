@@ -154,6 +154,8 @@ capture:
 
 ## 8. Các mốc và tiêu chí xong
 
+Thứ tự làm: M1, M2, M3, M4, M5, M4b. Tới khi xong M4b, proxy chỉ được nghe địa chỉ loopback.
+
 **M1. HTTP proxy và CONNECT tunnel, chưa giải mã**
 - Chỉ có cờ `-listen`, chưa đọc file cấu hình. Từ chối khởi động nếu địa chỉ không phải loopback.
 - `curl -x http://127.0.0.1:8080 http://example.com` và bản `https://` đều trả 200.
@@ -178,13 +180,13 @@ capture:
 - Test chứng minh `Proxy-Authorization` không tới server đích.
 - Test đếm số kết nối tới upstream của HTTPS đã giải mã, với `reuse_connections` là `true` và `false`.
 
-**M4b. Xác thực client**
-- Bổ sung trường cấu hình cho xác thực client (chốt khi lập kế hoạch mốc này).
-- Chỉ khi bật xác thực client mới được nghe địa chỉ ngoài loopback.
-
 **M5. Ghi flow ra file**
 - Thêm ghi file, che header nhạy cảm và giới hạn body theo `max_body_bytes` vào bộ ghi flow của M3.
 - File tải 1 GB đi qua mà RAM không tăng theo kích thước file.
 - Header nhạy cảm được che trong file ghi.
+
+**M4b. Xác thực client** (làm sau M5)
+- Bổ sung trường cấu hình cho xác thực client (chốt khi lập kế hoạch mốc này).
+- Chỉ khi bật xác thực client mới được nghe địa chỉ ngoài loopback.
 
 Mọi mốc phải qua `go test -race ./...` và `go vet ./...`. Test dùng server và proxy giả chạy local, không phụ thuộc Internet.
