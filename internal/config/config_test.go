@@ -88,6 +88,23 @@ func TestLoadMinimal(t *testing.T) {
 	}
 }
 
+func TestLoadReuseConnections(t *testing.T) {
+	c, err := load(t, `upstreams:
+  default_on: {url: 'http://p.example:1'}
+  on: {url: 'http://p.example:1', reuse_connections: true}
+  off: {url: 'socks5h://p.example:1', reuse_connections: false}
+default: off
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []bool{false, false, true} {
+		if u := c.Upstreams[i]; u.NoReuse != want {
+			t.Errorf("%s: NoReuse = %v, want %v", u.Name, u.NoReuse, want)
+		}
+	}
+}
+
 func TestLoadErrorsNameTheField(t *testing.T) {
 	up := func(body string) string {
 		return "upstreams:\n  office:\n" + body + "default: office\n"
@@ -140,6 +157,8 @@ func TestLoadErrorsNameTheField(t *testing.T) {
 		"rule with port":      {"default: direct\nrules:\n  - {host: 'a.b:80', upstream: direct}\n", "rules[0].host"},
 		"rule not ascii":      {"default: direct\nrules:\n  - {host: 'việt.vn', upstream: direct}\n", "rules[0].host"},
 		"ca on http":          {up("    url: http://p.example:1\n    ca_file: ca.pem\n"), "upstreams.office.ca_file"},
+		"reuse not bool":      {up("    url: http://p.example:1\n    reuse_connections: maybe\n"), "line 4: upstreams.office.reuse_connections: must be true or false"},
+		"reuse empty":         {up("    url: http://p.example:1\n    reuse_connections:\n"), "upstreams.office.reuse_connections: must be true or false"},
 		"ca missing":          {up("    url: https://p.example:1\n    ca_file: nope.pem\n"), "upstreams.office.ca_file"},
 	} {
 		t.Run(name, func(t *testing.T) {

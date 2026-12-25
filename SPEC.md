@@ -89,6 +89,9 @@ Thêm thư viện khác phải hỏi trước.
 - Upstream `https://` có thể khai báo `ca_file`: các CA trong file được tin thêm bên cạnh CA của hệ thống, chỉ để xác thực đúng upstream đó. Không ảnh hưởng tới việc kiểm tra chứng chỉ của server đích hay upstream khác. `insecure_hosts` không áp dụng cho upstream.
 - Upstream treo thì hết timeout phải trả 502. Timeout: kết nối TCP 10 giây, TLS với proxy 10 giây, chờ proxy trả lời CONNECT hoặc SOCKS5 30 giây.
 - Connection pool tách riêng theo từng upstream.
+- Mỗi upstream có tùy chọn `reuse_connections`, mặc định `true`. Khi `false`, mỗi request HTTP mở một kết nối mới tới upstream, dùng cho rotating proxy đổi IP theo kết nối.
+  - Tunnel CONNECT vốn luôn có kết nối riêng, nên trước M4 tùy chọn này không ảnh hưởng tới HTTPS: mọi request trong cùng một tunnel đi qua cùng một kết nối.
+  - Từ M4, từng request trong HTTPS đã giải mã cũng theo tùy chọn này. Tunnel `passthrough` thì không.
 - Phân biệt rõ lỗi: không kết nối được proxy, sai xác thực (407), proxy không tới được đích, lỗi TLS của server.
 
 ## 6. Cấu hình
@@ -127,6 +130,7 @@ capture:
 - `*.example.com` khớp mọi subdomain, không khớp chính `example.com`. Không phân biệt hoa thường, bỏ dấu chấm cuối. Rule chỉ xét host, không xét cổng.
 - URL của upstream phải có cổng, không có path, query hay `user:pass@`.
 - Mật khẩu chỉ đọc từ biến môi trường, không in ra log hay thông báo lỗi. `username_env` và `password_env` phải khai báo cùng nhau; biến bị thiếu hoặc rỗng thì dừng.
+- `reuse_connections` (tùy chọn) nhận `true` hoặc `false`; xem mục 5.
 - `ca_file` (tùy chọn) chỉ dùng cho upstream `https://`. Đường dẫn tương đối tính từ thư mục chứa file cấu hình.
 - Mục `tls` (tới M3) và `capture` (tới M5) được đọc và kiểm tra, nhưng in cảnh báo là chưa có tác dụng.
 - Trường lạ, trường trùng, hoặc nhiều tài liệu YAML trong một file: báo lỗi và dừng.
@@ -172,6 +176,7 @@ capture:
 **M4. Ghép giải mã với upstream**
 - Mọi loại upstream ở M2 chạy đúng khi bật giải mã.
 - Test chứng minh `Proxy-Authorization` không tới server đích.
+- Test đếm số kết nối tới upstream của HTTPS đã giải mã, với `reuse_connections` là `true` và `false`.
 
 **M4b. Xác thực client**
 - Bổ sung trường cấu hình cho xác thực client (chốt khi lập kế hoạch mốc này).

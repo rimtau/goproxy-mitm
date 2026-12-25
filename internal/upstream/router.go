@@ -20,6 +20,8 @@ type Proxy struct {
 	Password Secret
 	// RootCAs dùng để kiểm tra chứng chỉ của riêng proxy này. nil là CA của hệ thống.
 	RootCAs *x509.CertPool
+	// NoReuse mở kết nối mới tới proxy cho mỗi request HTTP, không giữ lại trong pool.
+	NoReuse bool
 }
 
 // Rule chọn upstream cho các host khớp mẫu Host.
