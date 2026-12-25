@@ -166,18 +166,6 @@ func TestBrokenCAStopsStartup(t *testing.T) {
 	}
 }
 
-func TestCaptureFileIsNotWritten(t *testing.T) {
-	newHome(t)
-	file := filepath.Join(t.TempDir(), "flows.jsonl")
-	path := writeConfig(t, "listen: 127.0.0.1:0\ndefault: direct\ncapture:\n  file: '"+file+"'\n")
-	if out, err := runBriefly(t, "-config", path); err != nil || !strings.Contains(out, "warning: capture") {
-		t.Errorf("%v\n%s", err, out)
-	}
-	if _, err := os.Stat(file); err == nil {
-		t.Error("capture file was created")
-	}
-}
-
 func TestCAExport(t *testing.T) {
 	home := newHome(t)
 	var stdout, stderr bytes.Buffer
@@ -247,7 +235,7 @@ func TestDecryptedContentNeverReachesStdoutOrStderr(t *testing.T) {
 	defer bad.Close()
 
 	// Chứng chỉ của httptest không được hệ thống tin; chỉ 127.0.0.1 được bỏ qua kiểm tra.
-	path := writeConfig(t, "listen: 127.0.0.1:0\ndefault: direct\ntls:\n  insecure_hosts: [127.0.0.1]\n")
+	path := writeConfig(t, "listen: 127.0.0.1:0\ndefault: direct\ntls:\n  insecure_hosts: [127.0.0.1]\ncapture:\n  file: f.jsonl\n")
 	cmd := exec.Command(os.Args[0], "-config", path)
 	cmd.Env = append(os.Environ(), runAsProxy+"=1")
 	var stdout, stderr bytes.Buffer

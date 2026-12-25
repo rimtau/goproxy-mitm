@@ -147,6 +147,8 @@ type decryptOptions struct {
 	opts                  upstream.Options
 	rules                 []upstream.Rule
 	proxies               []upstream.Proxy
+	recorder              proxy.Recorder // thay cho bộ ghi trong RAM
+	only                  []string
 }
 
 func hostList(t *testing.T, patterns []string) upstream.HostList {
@@ -181,12 +183,18 @@ func startDecrypt(t *testing.T, o decryptOptions) *decryptEnv {
 	if o.handshake == 0 {
 		o.handshake = 2 * wait
 	}
+	var rec proxy.Recorder = e.flows
+	if o.recorder != nil {
+		rec = o.recorder
+	}
 	e.testProxy = startProxy(t, options{
 		log:      e.log,
 		idle:     o.idle,
 		header:   o.header,
 		router:   &upstream.RouterConfig{Options: o.opts, Proxies: o.proxies, Rules: o.rules, Default: def},
-		recorder: e.flows,
+		recorder: rec,
+		never:    o.passthrough,
+		only:     o.only,
 		decrypt: &proxy.Decrypt{
 			CA: authority, RootCAs: o.real.pool, HandshakeTimeout: o.handshake,
 			Passthrough: hostList(t, o.passthrough), Insecure: hostList(t, o.insecure),

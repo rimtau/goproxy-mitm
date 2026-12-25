@@ -44,11 +44,17 @@ type Config struct {
 	Decrypt *Decrypt
 	// Recorder ghi lại các flow HTTP. nil thì không ghi.
 	Recorder Recorder
+	// NeverRecord là các host không bao giờ được ghi, tức là passthrough.
+	NeverRecord upstream.HostList
+	// OnlyRecord giới hạn việc ghi vào các host khớp. Rỗng thì ghi mọi host.
+	OnlyRecord upstream.HostList
 }
 
 // Recorder ghi lại các request đi qua RoundTripper mà nó bọc.
 type Recorder interface {
 	Wrap(http.RoundTripper) http.RoundTripper
+	// Interrupt được gọi ngay trước khi proxy cắt các request còn lại lúc tắt.
+	Interrupt()
 }
 
 // Decrypt cấu hình việc giải mã HTTPS.

@@ -75,8 +75,40 @@ func TestLoadSpecExample(t *testing.T) {
 	if !slices.Equal(c.Passthrough, []string{"*.bank.example"}) || len(c.InsecureHosts) != 0 {
 		t.Errorf("passthrough = %q, insecure hosts = %q", c.Passthrough, c.InsecureHosts)
 	}
-	if len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "capture") {
-		t.Errorf("warnings = %q, want only one for capture", c.Warnings)
+	if len(c.Warnings) != 0 {
+		t.Errorf("warnings = %q", c.Warnings)
+	}
+	p := c.Capture
+	if p == nil {
+		t.Fatal("capture settings were not read")
+	}
+	if !filepath.IsAbs(p.File) || filepath.Base(p.File) != "flows.jsonl" || p.MaxBody != 1<<20 || p.MaxFile != 100<<20 || p.MaxFiles != 5 ||
+		!slices.Equal(p.Hosts, []string{"*.example.com"}) || !slices.Equal(p.RedactHeaders, []string{"X-Api-Key"}) || !slices.Equal(p.RedactQuery, []string{"session"}) {
+		t.Errorf("capture = %+v", p)
+	}
+}
+
+func TestLoadCapture(t *testing.T) {
+	c, err := load(t, "default: direct\ncapture:\n  file: x.jsonl\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := c.Capture; p == nil || p.MaxBody != 1<<20 || p.MaxFile != 100<<20 || p.MaxFiles != 5 || len(p.Hosts) != 0 {
+		t.Errorf("defaults = %+v", p)
+	}
+	c, err = load(t, "default: direct\ncapture:\n  file: x.jsonl\n  max_body_bytes: 0\n  max_file_bytes: 1048576\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := c.Capture; p == nil || p.MaxBody != 0 || p.MaxFile != 1<<20 {
+		t.Errorf("max_body_bytes 0 = %+v", p)
+	}
+	c, err = load(t, "default: direct\ncapture:\n  max_body_bytes: 5\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Capture != nil || len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "capture.file") {
+		t.Errorf("without a file: %+v, warnings %q", c.Capture, c.Warnings)
 	}
 }
 
@@ -149,6 +181,12 @@ func TestLoadErrorsNameTheField(t *testing.T) {
 		"insecure everything": {"default: direct\ntls:\n  insecure_hosts: [\"*\"]\n", "tls.insecure_hosts[0]"},
 		"wrong type item":     {"default: direct\ntls:\n  insecure_hosts: [{a: b}]\n", "tls.insecure_hosts[0]"},
 		"wrong type int":      {"default: direct\ncapture:\n  max_body_bytes: lots\n", "capture.max_body_bytes"},
+		"body too large":      {"default: direct\ncapture:\n  file: f\n  max_body_bytes: 16777217\n", "capture.max_body_bytes"},
+		"file too small":      {"default: direct\ncapture:\n  file: f\n  max_file_bytes: 5242879\n", "capture.max_file_bytes"},
+		"no files":            {"default: direct\ncapture:\n  file: f\n  max_files: 0\n", "capture.max_files"},
+		"too many files":      {"default: direct\ncapture:\n  file: f\n  max_files: 1001\n", "capture.max_files"},
+		"bad header name":     {"default: direct\ncapture:\n  file: f\n  redact_headers: ['X Key:']\n", "capture.redact_headers[0]"},
+		"bad capture host":    {"default: direct\ncapture:\n  file: f\n  hosts: [a.example, 'a*b']\n", "capture.hosts[1]"},
 		"negative int":        {"default: direct\ncapture:\n  max_body_bytes: -1\n", "capture.max_body_bytes"},
 		"reserved name":       {"upstreams:\n  direct: {url: 'http://p:1'}\ndefault: direct\n", "upstreams.direct"},
 		"no url":              {up("    username_env: OFFICE_PROXY_USER\n    password_env: OFFICE_PROXY_PASS\n"), "upstreams.office.url"},

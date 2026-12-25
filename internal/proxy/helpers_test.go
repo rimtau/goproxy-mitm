@@ -29,6 +29,7 @@ type options struct {
 	idle, header   time.Duration
 	decrypt        *proxy.Decrypt
 	recorder       proxy.Recorder
+	never, only    []string
 }
 
 type testProxy struct {
@@ -70,6 +71,8 @@ func startProxy(t *testing.T, o options) *testProxy {
 		ReadHeaderTimeout: o.header,
 		Decrypt:           o.decrypt,
 		Recorder:          o.recorder,
+		NeverRecord:       hostList(t, o.never),
+		OnlyRecord:        hostList(t, o.only),
 	})
 	done := make(chan struct{})
 	go func() {

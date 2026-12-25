@@ -26,8 +26,18 @@ type Config struct {
 	Default   string
 	// Passthrough và InsecureHosts là các mẫu host trong mục tls.
 	Passthrough, InsecureHosts []string
+	// Capture là nil nếu không có capture.file.
+	Capture *Capture
 	// Warnings là các cảnh báo cần in khi khởi động.
 	Warnings []string
+}
+
+// Capture cấu hình việc ghi flow ra file.
+type Capture struct {
+	File                              string
+	Hosts, RedactHeaders, RedactQuery []string
+	MaxBody, MaxFile                  int64
+	MaxFiles                          int
 }
 
 // LookupEnv có cùng dạng với os.LookupEnv.
