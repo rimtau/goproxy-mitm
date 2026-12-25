@@ -3,6 +3,7 @@ package proxy
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"log/slog"
 	"net"
@@ -10,12 +11,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rimtau/goproxy-mitm/internal/ca"
 	"github.com/rimtau/goproxy-mitm/internal/upstream"
 )
 
 const (
 	defaultReadHeaderTimeout = 10 * time.Second
 	defaultHalfCloseTimeout  = 60 * time.Second
+	defaultIdleTimeout       = 2 * time.Minute // chờ byte đầu tiên sau CONNECT
+	defaultHandshakeTimeout  = 10 * time.Second
 	clientIdleTimeout        = 2 * time.Minute
 )
 
@@ -32,6 +36,28 @@ type Config struct {
 	ReadHeaderTimeout time.Duration
 	// HalfCloseTimeout là thời gian im lặng tối đa của tunnel sau khi một chiều đã đóng.
 	HalfCloseTimeout time.Duration
+	// IdleTimeout là thời gian chờ byte đầu tiên sau CONNECT, từ bất kỳ phía nào.
+	IdleTimeout time.Duration
+	// Decrypt bật giải mã HTTPS. nil thì mọi CONNECT được tunnel nguyên vẹn.
+	Decrypt *Decrypt
+	// Recorder ghi lại các flow HTTP. nil thì không ghi.
+	Recorder Recorder
+}
+
+// Recorder ghi lại các request đi qua RoundTripper mà nó bọc.
+type Recorder interface {
+	Wrap(http.RoundTripper) http.RoundTripper
+}
+
+// Decrypt cấu hình việc giải mã HTTPS.
+type Decrypt struct {
+	CA          *ca.Authority
+	Passthrough upstream.HostList // host không bị giải mã
+	Insecure    upstream.HostList // host không bị kiểm tra chứng chỉ
+	// RootCAs dùng để kiểm tra chứng chỉ của server. nil là CA của hệ thống.
+	RootCAs *x509.CertPool
+	// HandshakeTimeout là hạn cho mỗi lần bắt tay TLS, với client và với server.
+	HandshakeTimeout time.Duration
 }
 
 // Server là proxy HTTP/1.1.
@@ -39,12 +65,20 @@ type Server struct {
 	upstream  Upstream
 	log       *slog.Logger
 	halfClose time.Duration
+	idle      time.Duration
 	http      *http.Server
+	transport http.RoundTripper // cho HTTP thường, đã gắn bộ ghi flow
+	recorder  Recorder
+
+	decrypt   *Decrypt // nil nếu không giải mã
+	decrypted connQueue
+	inner     *http.Server // phục vụ các kết nối đã giải mã
+	silent    silentCloses
 
 	mu      sync.Mutex
 	closing bool
 	tunnels map[*tunnel]struct{}
-	wg      sync.WaitGroup // các tunnel đang chạy
+	wg      sync.WaitGroup // các tunnel đang chạy và inner
 }
 
 // New tạo Server từ cfg.
@@ -53,7 +87,18 @@ func New(cfg Config) *Server {
 		upstream:  cfg.Upstream,
 		log:       cfg.Logger,
 		halfClose: cfg.HalfCloseTimeout,
+		idle:      cfg.IdleTimeout,
+		recorder:  cfg.Recorder,
+		decrypted: newConnQueue(),
 		tunnels:   make(map[*tunnel]struct{}),
+	}
+	s.transport = s.record(cfg.Upstream)
+	if cfg.Decrypt != nil {
+		d := *cfg.Decrypt
+		if d.HandshakeTimeout == 0 {
+			d.HandshakeTimeout = defaultHandshakeTimeout
+		}
+		s.decrypt = &d
 	}
 	if s.log == nil {
 		s.log = slog.Default()
@@ -61,23 +106,46 @@ func New(cfg Config) *Server {
 	if s.halfClose == 0 {
 		s.halfClose = defaultHalfCloseTimeout
 	}
+	if s.idle == 0 {
+		s.idle = defaultIdleTimeout
+	}
 	headerTimeout := cfg.ReadHeaderTimeout
 	if headerTimeout == 0 {
 		headerTimeout = defaultReadHeaderTimeout
 	}
 	// Không đặt ReadTimeout và WriteTimeout, để SSE và file lớn vẫn chạy.
-	s.http = &http.Server{
-		Handler:           http.HandlerFunc(s.handle),
-		ReadHeaderTimeout: headerTimeout,
-		IdleTimeout:       clientIdleTimeout,
-		ErrorLog:          slog.NewLogLogger(s.log.Handler(), slog.LevelWarn),
+	server := func(h http.HandlerFunc) *http.Server {
+		return &http.Server{
+			Handler:           h,
+			ReadHeaderTimeout: headerTimeout,
+			IdleTimeout:       clientIdleTimeout,
+			ErrorLog:          slog.NewLogLogger(s.log.Handler(), slog.LevelWarn),
+		}
+	}
+	s.http = server(s.handle)
+	s.inner = server(s.handleDecrypted)
+	s.inner.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
+		return context.WithValue(ctx, decryptedKey{}, c)
 	}
 	return s
 }
 
+func (s *Server) record(rt http.RoundTripper) http.RoundTripper {
+	if s.recorder == nil {
+		return rt
+	}
+	return s.recorder.Wrap(rt)
+}
+
 // Serve nhận client trên ln cho tới khi Shutdown được gọi.
 func (s *Server) Serve(ln net.Listener) error {
+	s.mu.Lock()
+	if !s.closing {
+		s.wg.Go(func() { s.inner.Serve(s.decrypted) }) // dừng khi inner đóng
+	}
+	s.mu.Unlock()
 	if err := s.http.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+		s.inner.Close()
 		return err
 	}
 	return nil
@@ -93,9 +161,12 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	}
 	s.mu.Unlock()
 
-	err := s.http.Shutdown(ctx)
-	if err != nil {
-		s.http.Close()
+	var err error
+	for _, srv := range []*http.Server{s.http, s.inner} {
+		if e := srv.Shutdown(ctx); e != nil {
+			err = e
+			srv.Close()
+		}
 	}
 	s.wg.Wait()
 	return err
@@ -108,7 +179,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Scheme != "http" || r.URL.Host == "":
 		s.badRequest(w, "client: this is an HTTP proxy; send an absolute http:// URL or use CONNECT")
 	default:
-		s.forward(w, r)
+		s.forward(w, r, s.transport)
 	}
 }
 
@@ -127,11 +198,14 @@ func (s *Server) upstreamError(w http.ResponseWriter, r *http.Request, err error
 	if errors.Is(err, upstream.ErrLoop) {
 		status = http.StatusLoopDetected
 	}
-	// http.Transport có thể bọc thêm lỗi; lấy đúng lỗi đã ghi rõ chặng.
-	msg := "server: " + err.Error()
+	// http.Transport có thể bọc thêm lỗi; lấy đúng lỗi đã ghi rõ chặng. Lỗi khác có
+	// thể chứa dữ liệu server gửi, nên chỉ ghi loại lỗi.
+	msg := "server: " + upstream.Reason(err)
 	if e, ok := errors.AsType[*upstream.DialError](err); ok {
 		msg = e.Error()
 	} else if e, ok := errors.AsType[*upstream.ProxyError](err); ok {
+		msg = e.Error()
+	} else if e, ok := errors.AsType[*upstream.TLSError](err); ok {
 		msg = e.Error()
 	}
 	s.log.Warn("request failed", "method", r.Method, "host", r.URL.Host, "status", status, "err", msg)

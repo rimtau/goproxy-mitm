@@ -45,6 +45,10 @@ type codeError string
 
 func (e codeError) Error() string { return string(e) }
 
+// Reason mô tả err bằng lời cố định, không chép lại dữ liệu nhận từ mạng. Dùng khi
+// ghi log lỗi của một request: lỗi của net/http có thể chứa header hay body.
+func Reason(err error) string { return safeReason(err) }
+
 // safeReason mô tả err mà không chép lại dữ liệu proxy đã gửi. Lỗi phân tích của
 // net/http chứa nguyên văn dữ liệu đó, và một proxy hỏng có thể gửi lại mật khẩu.
 func safeReason(err error) string {

@@ -35,8 +35,14 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 	// Client có thể gửi dữ liệu ngay sau CONNECT mà không đợi 200.
 	early, _ := buf.Reader.Peek(buf.Reader.Buffered())
 
-	t := &tunnel{client: client, server: server, halfClose: s.halfClose}
-	defer t.close()
+	c, srv := newReadAhead(client, early), newReadAhead(server, nil)
+	t := &tunnel{client: c, server: srv, halfClose: s.halfClose}
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			t.close()
+		}
+	}()
 	if !s.track(t) {
 		return
 	}
@@ -46,9 +52,35 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 		s.log.Debug("client: disconnected before tunnel", "host", addr, "err", err)
 		return
 	}
+	if !s.awaitFirstByte(c, srv) {
+		s.log.Debug("tunnel closed: no data from either side", "host", addr)
+		return
+	}
+	if s.decrypt != nil && !s.decrypt.Passthrough.Match(host) && c.looksLikeTLS() && !srv.hasData() {
+		var tunnelIt bool
+		if early, tunnelIt, handedOff = s.intercept(c, srv, host, port); !tunnelIt {
+			return
+		}
+	} else {
+		early = nil // c trả lại các byte này
+	}
 	if err := t.run(early); err != nil {
 		s.log.Debug("tunnel closed", "host", addr, "err", err)
 	}
+}
+
+// awaitFirstByte đợi client hoặc server gửi gì đó, hoặc đóng kết nối. Trả về false
+// nếu cả hai im lặng quá lâu.
+func (s *Server) awaitFirstByte(client, server *readAhead) bool {
+	timer := time.NewTimer(s.idle)
+	defer timer.Stop()
+	select {
+	case <-client.done:
+	case <-server.done:
+	case <-timer.C:
+		return false
+	}
+	return true
 }
 
 // track ghi nhận tunnel để Shutdown đóng được. Trả về false nếu server đang tắt.

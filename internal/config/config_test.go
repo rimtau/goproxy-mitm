@@ -72,9 +72,11 @@ func TestLoadSpecExample(t *testing.T) {
 	if !slices.Equal(c.Rules, wantRules) {
 		t.Errorf("rules = %+v, want %+v", c.Rules, wantRules)
 	}
-	all := strings.Join(c.Warnings, "\n")
-	if len(c.Warnings) != 2 || !strings.Contains(all, "tls") || !strings.Contains(all, "capture") {
-		t.Errorf("warnings = %q, want one for tls and one for capture", c.Warnings)
+	if !slices.Equal(c.Passthrough, []string{"*.bank.example"}) || len(c.InsecureHosts) != 0 {
+		t.Errorf("passthrough = %q, insecure hosts = %q", c.Passthrough, c.InsecureHosts)
+	}
+	if len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "capture") {
+		t.Errorf("warnings = %q, want only one for capture", c.Warnings)
 	}
 }
 
@@ -105,6 +107,20 @@ default: off
 	}
 }
 
+func TestLoadTLS(t *testing.T) {
+	c, err := load(t, "default: direct\ntls:\n  passthrough: [\"*\", 10.0.0.1]\n  insecure_hosts: [\"*.dev.example\", old.example]\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(c.Passthrough, []string{"*", "10.0.0.1"}) || !slices.Equal(c.InsecureHosts, []string{"*.dev.example", "old.example"}) {
+		t.Errorf("passthrough = %q, insecure hosts = %q", c.Passthrough, c.InsecureHosts)
+	}
+	all := strings.Join(c.Warnings, "\n")
+	if len(c.Warnings) != 2 || !strings.Contains(all, "*.dev.example") || !strings.Contains(all, "old.example") {
+		t.Errorf("warnings = %q, want one for each insecure host", c.Warnings)
+	}
+}
+
 func TestLoadErrorsNameTheField(t *testing.T) {
 	up := func(body string) string {
 		return "upstreams:\n  office:\n" + body + "default: office\n"
@@ -129,6 +145,8 @@ func TestLoadErrorsNameTheField(t *testing.T) {
 		"alias":               {"default: &x direct\nlisten: *x\n", "listen"},
 		"wrong type listen":   {"default: direct\nlisten: [a]\n", "listen"},
 		"wrong type list":     {"default: direct\ntls:\n  passthrough: x\n", "tls.passthrough"},
+		"bad passthrough":     {"default: direct\ntls:\n  passthrough: [ok.example, \"a.*\"]\n", "line 3: tls.passthrough[1]"},
+		"insecure everything": {"default: direct\ntls:\n  insecure_hosts: [\"*\"]\n", "tls.insecure_hosts[0]"},
 		"wrong type item":     {"default: direct\ntls:\n  insecure_hosts: [{a: b}]\n", "tls.insecure_hosts[0]"},
 		"wrong type int":      {"default: direct\ncapture:\n  max_body_bytes: lots\n", "capture.max_body_bytes"},
 		"negative int":        {"default: direct\ncapture:\n  max_body_bytes: -1\n", "capture.max_body_bytes"},

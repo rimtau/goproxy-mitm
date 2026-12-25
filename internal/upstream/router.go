@@ -143,6 +143,11 @@ func (r *Router) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		return nil, err
 	}
+	return e.RoundTrip(withoutProxyAuth(req))
+}
+
+// withoutProxyAuth trả về bản sao của req, không có Proxy-Authorization của client.
+func withoutProxyAuth(req *http.Request) *http.Request {
 	out := req.WithContext(withRequestContext(req.Context())) // bản sao: không được sửa req
 	out.Header = req.Header.Clone()
 	if out.Header == nil {
@@ -153,7 +158,7 @@ func (r *Router) RoundTrip(req *http.Request) (*http.Response, error) {
 		out.Trailer = req.Trailer.Clone()
 		out.Trailer.Del(authHeader)
 	}
-	return e.RoundTrip(out)
+	return out
 }
 
 // Close đóng các kết nối đang rảnh.

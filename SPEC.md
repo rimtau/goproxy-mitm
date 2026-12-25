@@ -16,7 +16,7 @@ Client --TLS (cert do CA nội bộ ký)--> Proxy --[upstream proxy]--TLS (cert 
 ## 2. Ngôn ngữ
 
 Go, bản stable mới nhất. Ưu tiên thư viện chuẩn: `crypto/tls`, `crypto/x509`, `net/http`.
-Thư viện ngoài được phép: `golang.org/x/net` (SOCKS5, HTTP/2, WebSocket) và `go.yaml.in/yaml/v3` (đọc YAML). Ghim phiên bản trong `go.mod`.
+Thư viện ngoài được phép: `golang.org/x/net` (SOCKS5, HTTP/2, WebSocket) `go.yaml.in/yaml/v3` (đọc YAML) và `golang.org/x/sys` (chỉ dùng để đặt quyền file trên Windows). Ghim phiên bản trong `go.mod`.
 Thêm thư viện khác phải hỏi trước.
 
 ## 3. Phạm vi
@@ -46,30 +46,55 @@ Thêm thư viện khác phải hỏi trước.
 ### CA
 
 - Tạo ở lần chạy đầu, riêng cho từng máy. Không bao giờ nhúng CA có sẵn vào mã nguồn hay file build.
-- Lưu trong thư mục cấu hình của user. Trên Linux/macOS: thư mục `0700`, private key `0600`. Trên Windows: ACL chỉ cho user hiện tại.
-- Nếu đã có CA thì dùng lại, không ghi đè. Nếu file hỏng thì báo lỗi và dừng.
-- Lệnh `ca export` chỉ xuất chứng chỉ, không xuất private key.
+- Gồm `ca.pem` (chứng chỉ) và `ca-key.pem` (private key), lưu trong thư mục con `goproxy-mitm/ca`:
+  - Linux/macOS: trong thư mục cấu hình của user (`$XDG_CONFIG_HOME`, mặc định `~/.config` trên Linux). Thư mục `0700`, private key `0600`.
+  - Windows: trong `%LocalAppData%`, không dùng `%AppData%` vì thư mục đó có thể được đồng bộ sang máy khác. ACL chỉ cho user hiện tại, không kế thừa từ thư mục cha.
+- Khóa ECDSA P-256, thời hạn 10 năm, path length 0 (không ký được CA khác).
+- Nếu đã có CA thì dùng lại, không ghi đè. Báo lỗi và dừng, không tự sửa, khi: thiếu một trong hai file, file hỏng, key không khớp chứng chỉ, chứng chỉ không phải CA, CA hết hạn, hoặc quyền file quá rộng.
+- Hai file được tạo trong thư mục tạm rồi đổi tên một lần, nên không bao giờ có CA tạo dở.
+- Lệnh `ca export` chỉ xuất chứng chỉ, không xuất private key và không mở file private key. `-out FILE` ghi ra file mới, không ghi đè file đã có. Chưa có CA thì báo lỗi.
 - Chương trình không tự cài CA vào hệ thống, chỉ in hướng dẫn.
 
 ### Chứng chỉ cho từng host
 
-- Khóa ECDSA P-256, thời hạn tối đa 397 ngày, `NotBefore` lùi 24 giờ để tránh lệch đồng hồ.
+- Khóa ECDSA P-256, chỉ nằm trong RAM. Thời hạn tối đa 397 ngày và không hết hạn sau CA. `NotBefore` lùi 24 giờ để tránh lệch đồng hồ.
 - Tên lấy từ SNI. Không có SNI thì lấy host trong CONNECT.
 - Ghi vào SAN: DNS name hoặc IP SAN nếu host là địa chỉ IP.
-- Cache LRU có giới hạn. Nhiều request đồng thời tới cùng host chỉ tạo một chứng chỉ.
+- Cache LRU tối đa 1.000 host. Nhiều request đồng thời tới cùng host chỉ tạo một chứng chỉ.
 
 ### Kết nối tới server
 
-- Luôn kiểm tra chứng chỉ thật của server. Sai thì trả 502 kèm lý do.
+- Kết nối TCP tới server được mở trước khi trả 200 cho CONNECT. Không kết nối được thì CONNECT nhận 502 hoặc 508.
+- Request luôn tới địa chỉ ghi trong CONNECT, không theo header `Host`. Mỗi kết nối của client có kết nối riêng tới server.
+- Luôn kiểm tra chứng chỉ thật của server theo SNI của client (không có SNI thì theo host trong CONNECT), trước khi gửi bất kỳ byte HTTP nào. Sai thì trả 502 kèm lý do cho request bên trong kết nối đã giải mã.
 - Tắt kiểm tra chỉ được làm cho từng host qua `insecure_hosts`, và phải in cảnh báo.
 - v0.1 chỉ quảng bá ALPN `http/1.1` ở cả hai phía.
 
 ### Bỏ qua giải mã
 
+- Giải mã bật mặc định, kể cả khi không có `-config`. Khi khởi động, in rõ chế độ giải mã đang bật hay tắt và số host trong `passthrough`.
+- `passthrough: ["*"]` tắt giải mã hoàn toàn; khi đó không tạo và không đọc CA.
+- `passthrough` được so với host trong CONNECT và với SNI.
 - Host khớp `passthrough` được tunnel nguyên vẹn, không giải mã, không ghi nội dung.
 - Tunnel này vẫn đi qua upstream proxy theo đúng rule.
-- Dữ liệu sau CONNECT không phải TLS: tunnel nguyên vẹn.
-- Client từ chối chứng chỉ (thường do pinning): ghi rõ host, gợi ý thêm vào `passthrough`.
+- Dữ liệu sau CONNECT không phải TLS, hoặc server gửi dữ liệu trước client: tunnel nguyên vẹn.
+- ClientHello có thể bị chia thành nhiều gói TCP hoặc nhiều TLS record. Client phải gửi xong trong 10 giây, nếu không thì đóng kết nối.
+- CONNECT xong mà chưa bên nào gửi byte nào trong 2 phút thì đóng cả hai đầu, kể cả tunnel không giải mã. Tunnel đã có dữ liệu rồi im lặng thì không bị đóng.
+
+### Client từ chối chứng chỉ
+
+- Lỗi khi bắt tay: ghi rõ host, gợi ý cài CA hoặc thêm host vào `passthrough`. Proxy không phân biệt chắc chắn được pinning với việc chưa cài CA, nên thông báo nêu cả hai.
+- Bắt tay xong rồi client đóng mà không gửi request, ba lần liên tiếp với cùng host và chưa request nào tới được: cảnh báo có thể do pinning.
+- Không tự thêm host vào `passthrough`.
+
+### Log
+
+- Log và thông báo lỗi không chứa path, query, header hay body của request và response đã giải mã. Chỉ ghi method, host, status và lý do.
+
+### Hạn chế của v0.1 với host bị giải mã
+
+- Request WebSocket nhận 501 kèm lý do, log gợi ý thêm host vào `passthrough`.
+- Ứng dụng chỉ dùng HTTP/2 và server bắt client có chứng chỉ riêng (mTLS) cũng cần `passthrough`.
 
 ## 5. Upstream proxy
 
@@ -132,7 +157,8 @@ capture:
 - Mật khẩu chỉ đọc từ biến môi trường, không in ra log hay thông báo lỗi. `username_env` và `password_env` phải khai báo cùng nhau; biến bị thiếu hoặc rỗng thì dừng.
 - `reuse_connections` (tùy chọn) nhận `true` hoặc `false`; xem mục 5.
 - `ca_file` (tùy chọn) chỉ dùng cho upstream `https://`. Đường dẫn tương đối tính từ thư mục chứa file cấu hình.
-- Mục `tls` (tới M3) và `capture` (tới M5) được đọc và kiểm tra, nhưng in cảnh báo là chưa có tác dụng.
+- `tls.passthrough` và `tls.insecure_hosts` dùng mẫu host giống rule. Riêng `passthrough` nhận thêm `"*"`. Mỗi mục trong `insecure_hosts` in một cảnh báo khi khởi động.
+- Mục `capture` (tới M5) được đọc và kiểm tra, nhưng in cảnh báo là chưa có tác dụng.
 - Trường lạ, trường trùng, hoặc nhiều tài liệu YAML trong một file: báo lỗi và dừng.
 - Mặc định chỉ nghe `127.0.0.1`. Trước mốc M4b chỉ cho phép địa chỉ loopback, địa chỉ khác thì từ chối khởi động. Từ M4b, nghe địa chỉ khác phải bật xác thực client, nếu không thì từ chối khởi động.
 - Sai cấu hình: báo đúng trường bị sai và dừng.
@@ -170,8 +196,12 @@ capture:
 
 **M3. Giải mã HTTPS**
 - `curl --cacert ca.pem -x http://127.0.0.1:8080 https://example.com` trả 200.
-- Có bộ ghi flow trong bộ nhớ. Test dùng bộ ghi này để chứng minh flow có nội dung đã giải mã. Chưa ghi ra file.
+- Có bộ ghi flow trong bộ nhớ. Test dùng bộ ghi này để chứng minh flow có nội dung đã giải mã. Chưa ghi ra file, và chưa bật khi chạy chương trình vì tới M5 mới có giới hạn body.
+- Host đi qua upstream cũng được giải mã. Test đủ các loại upstream là của M4.
 - Test: SNI, host là IP, cache đồng thời, server có chứng chỉ sai, passthrough.
+- Test chứng minh private key không có trong log, stdout, stderr hay output của `ca export`.
+- Test chứng minh nội dung request đã giải mã (query, header, body) không có trong log, stdout hay stderr.
+- Test: ClientHello gửi từng byte và ClientHello lớn; hai phía im lặng sau CONNECT thì đóng, không rò goroutine.
 
 **M4. Ghép giải mã với upstream**
 - Mọi loại upstream ở M2 chạy đúng khi bật giải mã.

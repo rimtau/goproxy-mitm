@@ -46,7 +46,7 @@ func parseHostPattern(s string) (hostPattern, error) {
 		for _, c := range label {
 			switch {
 			case c == '*':
-				return hostPattern{}, errors.New(`"*" is only allowed as a leading "*."; use default to match every host`)
+				return hostPattern{}, errors.New(`"*" is only allowed as a leading "*."`)
 			case c == ':':
 				return hostPattern{}, errors.New("must not contain a port")
 			case c > 127:

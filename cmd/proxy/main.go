@@ -7,9 +7,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -24,9 +26,16 @@ const defaultListen = "127.0.0.1:8080"
 const shutdownGrace = 5 * time.Second
 
 func main() {
+	// Thư viện chuẩn có thể tự ghi dữ liệu server gửi ra log mặc định, tức là stderr.
+	log.SetOutput(io.Discard)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	err := run(ctx, os.Args[1:], os.Stderr)
+	var err error
+	if len(os.Args) > 1 && os.Args[1] == "ca" {
+		err = caCommand(os.Args[2:], os.Stdout, os.Stderr)
+	} else {
+		err = run(ctx, os.Args[1:], os.Stderr)
+	}
 	if errors.Is(err, flag.ErrHelp) {
 		return
 	}
@@ -43,10 +52,38 @@ func isSet(fs *flag.FlagSet, name string) bool {
 	return set
 }
 
+// decryption chuẩn bị việc giải mã HTTPS theo cfg. Trả về nil nếu giải mã bị tắt; khi
+// đó CA không được tạo hay đọc.
+func decryption(cfg *config.Config) (d *proxy.Decrypt, notes []string, err error) {
+	d = &proxy.Decrypt{}
+	if d.Passthrough, err = upstream.ParseHostList(cfg.Passthrough); err != nil {
+		return nil, nil, fmt.Errorf("config: tls.passthrough%w", err)
+	}
+	if d.Insecure, err = upstream.ParseHostList(cfg.InsecureHosts); err != nil {
+		return nil, nil, fmt.Errorf("config: tls.insecure_hosts%w", err)
+	}
+	if d.Passthrough.All() {
+		return nil, []string{`HTTPS decryption: off (tls.passthrough contains "*")`}, nil
+	}
+	if d.CA, notes, err = openCA(); err != nil {
+		return nil, nil, err
+	}
+	hosts := "hosts"
+	if d.Passthrough.Len() == 1 {
+		hosts = "host"
+	}
+	status := fmt.Sprintf("HTTPS decryption: on, %d passthrough %s", d.Passthrough.Len(), hosts)
+	return d, append([]string{status}, notes...), nil
+}
+
 // run chạy proxy cho tới khi ctx bị hủy.
 func run(ctx context.Context, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("proxy", flag.ContinueOnError)
 	fs.SetOutput(out)
+	fs.Usage = func() {
+		fmt.Fprintf(out, "usage: proxy [flags]\n%s\n\nflags:\n", strings.Replace(caUsage, "usage:", "      ", 1))
+		fs.PrintDefaults()
+	}
 	listen := fs.String("listen", defaultListen, "loopback address to listen on; overrides the config file")
 	configPath := fs.String("config", "", "YAML config file; without it every connection is direct")
 	if err := fs.Parse(args); err != nil {
@@ -73,6 +110,10 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		}
 	}
 
+	decrypt, notes, err := decryption(cfg)
+	if err != nil {
+		return err
+	}
 	ln, err := proxy.Listen(*listen)
 	if err != nil {
 		return err
@@ -94,8 +135,12 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	srv := proxy.New(proxy.Config{
 		Upstream: up,
 		Logger:   slog.New(slog.NewTextHandler(out, nil)),
+		Decrypt:  decrypt,
 	})
 	fmt.Fprintf(out, "proxy listening on %s\n", ln.Addr())
+	for _, note := range notes {
+		fmt.Fprintln(out, note)
+	}
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()

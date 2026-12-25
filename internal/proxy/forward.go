@@ -1,22 +1,25 @@
 package proxy
 
 import (
-	"log/slog"
+	"io"
+	"log"
 	"net/http"
 	"net/http/httputil"
 	"strings"
+
+	"github.com/rimtau/goproxy-mitm/internal/upstream"
 )
 
 // ReverseProxy tự xóa các header này khỏi request; proxy debug phải giữ nguyên chúng.
 var forwardingHeaders = []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"}
 
-// forward chuyển tiếp một request HTTP thường.
-func (s *Server) forward(w http.ResponseWriter, r *http.Request) {
+// forward chuyển tiếp một request có URL đầy đủ qua rt.
+func (s *Server) forward(w http.ResponseWriter, r *http.Request, rt http.RoundTripper) {
 	rp := httputil.ReverseProxy{
 		Rewrite:       restoreRequest,
-		Transport:     s.upstream,
-		FlushInterval: -1, // đẩy dữ liệu ngay, cần cho SSE
-		ErrorLog:      slog.NewLogLogger(s.log.Handler(), slog.LevelDebug),
+		Transport:     rt,
+		FlushInterval: -1,                         // đẩy dữ liệu ngay, cần cho SSE
+		ErrorLog:      log.New(io.Discard, "", 0), // có thể chép lại dữ liệu server gửi; xem reportBody
 		ErrorHandler:  s.upstreamError,
 		ModifyResponse: func(resp *http.Response) error {
 			// Giá trị nil ngăn net/http tự thêm header mà server không gửi.
@@ -25,10 +28,31 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request) {
 					w.Header()[h] = nil
 				}
 			}
+			resp.Body = &reportBody{resp.Body, func(err error) {
+				if r.Context().Err() == nil {
+					s.log.Warn("response interrupted", "method", r.Method, "host", r.URL.Host,
+						"status", resp.StatusCode, "err", "server: "+upstream.Reason(err))
+				}
+			}}
 			return nil
 		},
 	}
 	rp.ServeHTTP(w, r)
+}
+
+// reportBody báo lỗi khi đọc body của response, trừ EOF.
+type reportBody struct {
+	io.ReadCloser
+	report func(error)
+}
+
+func (b *reportBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF && b.report != nil {
+		b.report(err)
+		b.report = nil
+	}
+	return n, err
 }
 
 // restoreRequest hoàn lại những gì ReverseProxy đã sửa ngoài hop-by-hop header.
