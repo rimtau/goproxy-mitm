@@ -180,6 +180,7 @@ capture:
 - Stream body, không đọc hết vào RAM. Chỉ bản ghi bị cắt theo `max_body_bytes`, dữ liệu gửi đi luôn đầy đủ.
 - Không tự giải nén, không tự theo redirect.
 - Xóa hop-by-hop header theo RFC 9110. `Connection: close` từ server không được chuyển về client và không làm đóng kết nối phía client.
+- Xóa header `Alt-Svc` trong response gửi cho client, kể cả response 1xx, với HTTP thường và HTTPS đã giải mã, để client không chuyển sang HTTP/3 và đi vòng qua proxy. File flow vẫn ghi header gốc. Host khớp `passthrough` không đổi: tunnel giữ nguyên, và response HTTP thường của host đó vẫn có `Alt-Svc`.
 - Gửi lại khi kết nối đứt, áp dụng cho cả HTTP thường và HTTPS đã giải mã:
   - Chỉ GET và HEAD không có body được tự gửi lại, tối đa một lần, và chỉ khi kết nối dùng lại bị đứt trước khi có byte phản hồi nào. Lần gửi lại đi qua đúng upstream đó.
   - Mọi method khác (POST, PUT, PATCH, DELETE...), dù không có body và dù có `Idempotency-Key`, không được gửi lại khi đã bắt đầu gửi. Client nhận 502 ghi rõ request không được gửi lại.
@@ -214,7 +215,7 @@ capture:
 - Giữ tối đa `max_body_bytes` đầu tiên của mỗi chiều, đúng như trên đường truyền, không giải nén. `size` là dung lượng thật, `truncated` cho biết bản ghi bị cắt. Dữ liệu chuyển đi luôn đầy đủ.
 - Văn bản UTF-8 ghi vào `body`, dữ liệu khác vào `body_base64`.
 - `state` là `done`, `interrupted` (kèm `interrupted_by`: `client`, `server` hoặc `proxy`), `failed` (không có response) hoặc `open`. Flow chưa xong sau 10 giây được ghi trước một dòng `open` không có body; dòng cuối cùng `id` thay thế nó.
-- Không ghi: header proxy đã xóa hoặc `net/http` tự thêm, thứ tự header, trailer, request bị proxy từ chối trước khi gửi.
+- Không ghi: header proxy đã xóa (trừ `Alt-Svc` của response, vẫn được ghi) hoặc `net/http` tự thêm, thứ tự header, trailer, request bị proxy từ chối trước khi gửi.
 - Host khớp `passthrough` không bao giờ có trong file: tunnel không đi qua bộ ghi, và request HTTP thường hoặc đã giải mã không được ghi nếu host trong CONNECT, SNI, URL hoặc header `Host` khớp.
 - `capture.hosts` so với host trong CONNECT, SNI và URL. Host không khớp vẫn được giải mã và chuyển tiếp bình thường.
 
