@@ -37,5 +37,6 @@ Yêu cầu đầy đủ nằm trong `SPEC.md`. Đọc phần liên quan trước
 - Không log private key, mật khẩu, hay `Proxy-Authorization`.
 - Không commit file CA, key hoặc flow đã ghi, kể cả trong testdata. Test tự tạo khóa khi chạy.
 - Không dùng `io.ReadAll` cho body của request/response đi qua proxy.
-- Mỗi goroutine phải có đường thoát rõ ràng; đóng cả hai đầu kết nối khi một đầu kết thúc.
+- Mỗi goroutine phải có đường thoát rõ ràng.
+- Tunnel: khi một chiều kết thúc bình thường (EOF), gọi `CloseWrite` ở đầu kia và để chiều còn lại chạy tiếp. Sau half-close, đóng cả hai đầu nếu 60 giây không có dữ liệu; có dữ liệu thì tính lại từ đầu. Lỗi khác EOF thì đóng cả hai đầu ngay. Timeout này phải chỉnh được trong test.
 - Bọc lỗi bằng `%w` và ghi rõ lỗi ở chặng nào: client, upstream hay server.

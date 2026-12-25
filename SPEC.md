@@ -121,7 +121,7 @@ capture:
 
 - `*.example.com` khớp mọi subdomain, không khớp chính `example.com`.
 - Mật khẩu chỉ đọc từ biến môi trường, không in ra log.
-- Mặc định chỉ nghe `127.0.0.1`. Nghe địa chỉ khác phải bật xác thực client, nếu không thì từ chối khởi động.
+- Mặc định chỉ nghe `127.0.0.1`. Trước mốc M4b chỉ cho phép địa chỉ loopback, địa chỉ khác thì từ chối khởi động. Từ M4b, nghe địa chỉ khác phải bật xác thực client, nếu không thì từ chối khởi động.
 - Sai cấu hình: báo đúng trường bị sai và dừng.
 
 ## 7. Xử lý HTTP
@@ -137,23 +137,31 @@ capture:
 ## 8. Các mốc và tiêu chí xong
 
 **M1. HTTP proxy và CONNECT tunnel, chưa giải mã**
+- Chỉ có cờ `-listen`, chưa đọc file cấu hình. Từ chối khởi động nếu địa chỉ không phải loopback.
 - `curl -x http://127.0.0.1:8080 http://example.com` và bản `https://` đều trả 200.
 - Client ngắt giữa chừng không làm rò goroutine.
 
 **M2. Upstream proxy**
+- Đọc cấu hình YAML theo mục 6. Sai cấu hình thì báo đúng trường và dừng.
 - Test đủ http, https, socks5, socks5h, direct; có và không có xác thực.
 - Test chứng minh proxy chết thì không có kết nối trực tiếp nào tới đích.
 - Test chứng minh `socks5h` gửi hostname, không gửi IP.
 
 **M3. Giải mã HTTPS**
-- `curl --cacert ca.pem -x http://127.0.0.1:8080 https://example.com` trả 200 và flow có nội dung đã giải mã.
+- `curl --cacert ca.pem -x http://127.0.0.1:8080 https://example.com` trả 200.
+- Có bộ ghi flow trong bộ nhớ. Test dùng bộ ghi này để chứng minh flow có nội dung đã giải mã. Chưa ghi ra file.
 - Test: SNI, host là IP, cache đồng thời, server có chứng chỉ sai, passthrough.
 
 **M4. Ghép giải mã với upstream**
 - Mọi loại upstream ở M2 chạy đúng khi bật giải mã.
 - Test chứng minh `Proxy-Authorization` không tới server đích.
 
-**M5. Ghi flow**
+**M4b. Xác thực client**
+- Bổ sung trường cấu hình cho xác thực client (chốt khi lập kế hoạch mốc này).
+- Chỉ khi bật xác thực client mới được nghe địa chỉ ngoài loopback.
+
+**M5. Ghi flow ra file**
+- Thêm ghi file, che header nhạy cảm và giới hạn body theo `max_body_bytes` vào bộ ghi flow của M3.
 - File tải 1 GB đi qua mà RAM không tăng theo kích thước file.
 - Header nhạy cảm được che trong file ghi.
 
