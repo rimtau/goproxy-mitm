@@ -114,7 +114,7 @@ func TestForwardResponseUnchanged(t *testing.T) {
 			return
 		}
 		fmt.Fprintf(c, "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n"+
-			"Set-Cookie: a=1\r\nSet-Cookie: b=2\r\nConnection: close, X-Hop\r\nX-Hop: 1\r\n\r\n", gz.Len())
+			"Set-Cookie: a=1\r\nSet-Cookie: b=2\r\nConnection: X-Hop\r\nX-Hop: 1\r\n\r\n", gz.Len())
 		c.Write(gz.Bytes())
 	})
 	resp, body := startProxy(t, options{}).raw(t, "GET http://"+addr+"/ HTTP/1.1\r\nHost: "+addr+"\r\n\r\n")
