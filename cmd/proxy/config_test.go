@@ -66,7 +66,7 @@ func TestConfigListenMustBeLoopback(t *testing.T) {
 }
 
 func TestConfigWarningsArePrinted(t *testing.T) {
-	path := writeConfig(t, "listen: 127.0.0.1:0\ndefault: direct\ntls:\n  passthrough: [a.example]\ncapture:\n  file: x.jsonl\n")
+	path := writeConfig(t, "listen: 127.0.0.1:0\ndefault: direct\ntls:\n  insecure_hosts: [a.example]\ncapture:\n  file: x.jsonl\n")
 	out, err := runBriefly(t, "-config", path)
 	if err != nil {
 		t.Fatal(err)

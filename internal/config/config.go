@@ -24,6 +24,8 @@ type Config struct {
 	Upstreams []upstream.Proxy
 	Rules     []upstream.Rule
 	Default   string
+	// Passthrough và InsecureHosts là các mẫu host trong mục tls.
+	Passthrough, InsecureHosts []string
 	// Warnings là các cảnh báo cần in khi khởi động.
 	Warnings []string
 }

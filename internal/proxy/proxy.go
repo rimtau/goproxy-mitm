@@ -3,6 +3,7 @@ package proxy
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"log/slog"
 	"net"
@@ -10,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rimtau/goproxy-mitm/internal/ca"
 	"github.com/rimtau/goproxy-mitm/internal/upstream"
 )
 
@@ -32,6 +34,28 @@ type Config struct {
 	ReadHeaderTimeout time.Duration
 	// HalfCloseTimeout là thời gian im lặng tối đa của tunnel sau khi một chiều đã đóng.
 	HalfCloseTimeout time.Duration
+	// IdleTimeout là thời gian chờ byte đầu tiên sau CONNECT, từ bất kỳ phía nào.
+	IdleTimeout time.Duration
+	// Decrypt bật giải mã HTTPS. nil thì mọi CONNECT được tunnel nguyên vẹn.
+	Decrypt *Decrypt
+	// Recorder ghi lại các flow HTTP. nil thì không ghi.
+	Recorder Recorder
+}
+
+// Recorder ghi lại các request đi qua RoundTripper mà nó bọc.
+type Recorder interface {
+	Wrap(http.RoundTripper) http.RoundTripper
+}
+
+// Decrypt cấu hình việc giải mã HTTPS.
+type Decrypt struct {
+	CA          *ca.Authority
+	Passthrough upstream.HostList // host không bị giải mã
+	Insecure    upstream.HostList // host không bị kiểm tra chứng chỉ
+	// RootCAs dùng để kiểm tra chứng chỉ của server. nil là CA của hệ thống.
+	RootCAs *x509.CertPool
+	// HandshakeTimeout là hạn cho mỗi lần bắt tay TLS, với client và với server.
+	HandshakeTimeout time.Duration
 }
 
 // Server là proxy HTTP/1.1.
