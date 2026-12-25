@@ -154,12 +154,22 @@ func (t *text) read(n *yaml.Node, path string) (err error) {
 	return err
 }
 
-func checkString(n *yaml.Node, path string) error {
-	_, err := readString(n, path)
-	return err
+// readStrings đọc danh sách chuỗi; check trả về lý do nếu một mục không hợp lệ.
+func readStrings(to *[]string, check func(string) error) func(*yaml.Node, string) error {
+	return func(n *yaml.Node, path string) error {
+		return eachItem(n, path, func(n *yaml.Node, path string) error {
+			s, err := readString(n, path)
+			if err != nil {
+				return err
+			}
+			if err := check(s); err != nil {
+				return errAt(n, path, "%v", err)
+			}
+			*to = append(*to, s)
+			return nil
+		})
+	}
 }
-
-func checkStrings(n *yaml.Node, path string) error { return eachItem(n, path, checkString) }
 
 func readBool(n *yaml.Node, path string) (bool, error) {
 	var v bool
@@ -169,9 +179,17 @@ func readBool(n *yaml.Node, path string) (bool, error) {
 	return v, nil
 }
 
-func checkSize(n *yaml.Node, path string) error {
+// size là một số nguyên không âm cùng vị trí của nó. value giữ giá trị mặc định nếu
+// trường không được khai báo.
+type size struct {
+	node  *yaml.Node
+	value int64
+}
+
+func (s *size) read(n *yaml.Node, path string) error {
 	if n.Kind == yaml.ScalarNode && n.ShortTag() == "!!int" {
 		if v, err := strconv.ParseInt(n.Value, 10, 64); err == nil && v >= 0 {
+			s.node, s.value = n, v
 			return nil
 		}
 	}

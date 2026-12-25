@@ -50,6 +50,56 @@ default: office
 
 GET và HEAD được tự gửi lại tối đa một lần, nếu kết nối dùng lại bị đứt trước khi có phản hồi. Các method khác không bao giờ được tự gửi lại sau khi đã gửi: client nhận 502 và tự quyết định có thử lại không.
 
+## Ghi flow
+
+```yaml
+capture:
+  file: flows.jsonl            # không có dòng này thì không ghi gì
+  hosts: ["*.example.com"]     # chỉ ghi các host này; bỏ dòng này để ghi tất cả
+  max_body_bytes: 1048576      # giữ lại tối đa cho mỗi chiều; 0 là không ghi body
+  max_file_bytes: 104857600    # đầy thì xoay sang flows.jsonl.1, .2...
+  max_files: 5                 # tính cả file đang ghi
+  redact_headers: [X-Api-Key]  # thêm vào danh sách mặc định
+  redact_query: [session]
+```
+
+Đường dẫn tương đối tính từ thư mục chứa file cấu hình. Các giá trị số ở trên là mặc định, nên flow chiếm tối đa 500 MiB. Chỉ user của bạn đọc được các file này; proxy từ chối ghi vào file mà người khác cũng có quyền.
+
+### Body không được che
+
+> [!WARNING]
+> **Body được ghi nguyên văn.** Mật khẩu trong form đăng nhập, token trong JSON và dữ liệu cá nhân đều nằm nguyên trong file flow. Đừng gửi file này cho người khác khi chưa xem lại.
+
+Cách hạn chế:
+
+- `capture.hosts`: chỉ ghi những host bạn đang debug. Host khác vẫn được giải mã và chuyển tiếp bình thường.
+- `max_body_bytes: 0`: không ghi body nào, chỉ ghi URL, header và dung lượng.
+- `tls.passthrough`: không giải mã host đó, và không ghi gì về nó, kể cả khi truy cập bằng HTTP thường.
+
+Những gì được che trong file, dữ liệu chuyển đi thì không đổi:
+
+- Header `Authorization`, `Cookie`, `Set-Cookie`, `Proxy-Authorization` và các header trong `redact_headers`. Chỉ giữ loại xác thực và độ dài, ví dụ `Bearer [redacted, 42 bytes]`.
+- Tham số query tên `token`, `access_token`, `refresh_token`, `id_token`, `api_key`, `apikey`, `key`, `password`, `passwd`, `secret`, `client_secret`, `signature`, `sig`, `code`, chữ ký của AWS và Google, và các tên trong `redact_query`. Áp dụng cả cho URL trong `Referer`, `Location` và `Content-Location`.
+- `user:pass@` trong URL.
+
+Ngoài body, những thứ sau cũng **không được che**: path, tham số và header có tên khác, và URL nằm lồng trong giá trị của một tham số khác.
+
+### Xem flow
+
+```
+proxy flows list -file flows.jsonl -host "*.example.com" -n 20
+proxy flows show -file flows.jsonl ID
+proxy flows show -file flows.jsonl -body response -out anh.png ID
+```
+
+- Các cờ phải đứng trước `ID`. Không có `-file` thì lệnh đọc `flows.jsonl` trong thư mục hiện tại, kèm các file đã xoay.
+- `show` in tối đa 10 MB body sau khi giải nén (gzip, deflate, br, zstd), và báo khi bị cắt. Body nhị phân chỉ được mô tả; dùng `-body` và `-out` để lưu ra file, tối đa 100 MB.
+- Trên PowerShell hãy dùng `-out` thay cho `>`, vì `>` có thể làm hỏng dữ liệu nhị phân.
+
+### Khi đĩa đầy hoặc quá nhiều flow
+
+Traffic không bao giờ phải chờ việc ghi. Khi đĩa lỗi, đầy hoặc quá chậm, proxy bỏ nguyên những flow không ghi được, cảnh báo kèm số lượng (gộp mỗi 30 giây), tự thử ghi lại, và in tổng số khi tắt.
+
 ## Cài CA
 
 Lần chạy đầu, proxy tạo CA riêng cho máy và in tên, vị trí của nó. Lấy chứng chỉ bằng `proxy ca export -out ca.pem`, rồi cài trên client cần debug:

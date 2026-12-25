@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/rimtau/goproxy-mitm/internal/capture"
 	"github.com/rimtau/goproxy-mitm/internal/config"
 	"github.com/rimtau/goproxy-mitm/internal/proxy"
 	"github.com/rimtau/goproxy-mitm/internal/upstream"
@@ -31,10 +32,15 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	var err error
-	if len(os.Args) > 1 && os.Args[1] == "ca" {
-		err = caCommand(os.Args[2:], os.Stdout, os.Stderr)
-	} else {
-		err = run(ctx, os.Args[1:], os.Stderr)
+	args := os.Args[1:]
+	switch {
+	case len(args) > 0 && args[0] == "ca":
+		err = caCommand(args[1:], os.Stdout, os.Stderr)
+	case len(args) > 0 && args[0] == "flows":
+		stop() // chỉ đọc file, để Ctrl+C dừng ngay
+		err = flowsCommand(args[1:], os.Stdout, os.Stderr)
+	default:
+		err = run(ctx, args, os.Stderr)
 	}
 	if errors.Is(err, flag.ErrHelp) {
 		return
@@ -76,12 +82,33 @@ func decryption(cfg *config.Config) (d *proxy.Decrypt, notes []string, err error
 	return d, append([]string{status}, notes...), nil
 }
 
+// openCapture mở file flow và gắn nó vào srv.
+func openCapture(cfg *config.Config, logger *slog.Logger, srv *proxy.Config) (f *capture.File, warnings []string, err error) {
+	c := cfg.Capture
+	if srv.OnlyRecord, err = upstream.ParseHostList(c.Hosts); err != nil {
+		return nil, nil, fmt.Errorf("config: capture.hosts%w", err)
+	}
+	f, warnings, err = capture.Open(capture.Config{
+		Path: c.File, MaxBody: c.MaxBody, MaxFile: c.MaxFile, MaxFiles: c.MaxFiles,
+		RedactHeaders: c.RedactHeaders, RedactQuery: c.RedactQuery, Logger: logger,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	srv.Recorder = f
+	if srv.NeverRecord.All() {
+		warnings = append(warnings, `capture.file stays empty because tls.passthrough contains "*"`)
+	}
+	return f, warnings, nil
+}
+
 // run chạy proxy cho tới khi ctx bị hủy.
 func run(ctx context.Context, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("proxy", flag.ContinueOnError)
 	fs.SetOutput(out)
 	fs.Usage = func() {
-		fmt.Fprintf(out, "usage: proxy [flags]\n%s\n\nflags:\n", strings.Replace(caUsage, "usage:", "      ", 1))
+		fmt.Fprintf(out, "usage: proxy [flags]\n%s\n%s\n\nflags:\n",
+			strings.Replace(caUsage, "usage:", "      ", 1), strings.Replace(flowsUsage, "usage:", "      ", 1))
 		fs.PrintDefaults()
 	}
 	listen := fs.String("listen", defaultListen, "loopback address to listen on; overrides the config file")
@@ -129,14 +156,28 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return fmt.Errorf("config: %w", err)
 	}
 	defer up.Close()
+	logger := slog.New(slog.NewTextHandler(out, nil))
+	never, err := upstream.ParseHostList(cfg.Passthrough)
+	if err != nil {
+		ln.Close()
+		return fmt.Errorf("config: tls.passthrough%w", err)
+	}
+	srvCfg := proxy.Config{Upstream: up, Logger: logger, Decrypt: decrypt, NeverRecord: never}
+	if cfg.Capture != nil {
+		flows, more, err := openCapture(cfg, logger, &srvCfg)
+		if err != nil {
+			ln.Close()
+			return err
+		}
+		defer flows.Close()
+		cfg.Warnings = append(cfg.Warnings, more...)
+		notes = append(notes, "recording flows to "+cfg.Capture.File,
+			"  known secret headers and query parameters are redacted; bodies are NOT redacted")
+	}
 	for _, w := range cfg.Warnings {
 		fmt.Fprintln(out, "warning:", w)
 	}
-	srv := proxy.New(proxy.Config{
-		Upstream: up,
-		Logger:   slog.New(slog.NewTextHandler(out, nil)),
-		Decrypt:  decrypt,
-	})
+	srv := proxy.New(srvCfg)
 	fmt.Fprintf(out, "proxy listening on %s\n", ln.Addr())
 	for _, note := range notes {
 		fmt.Fprintln(out, note)

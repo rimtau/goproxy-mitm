@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/rimtau/goproxy-mitm/internal/private"
 )
 
 // sddl trả về quyền của path ở dạng văn bản.
@@ -31,7 +33,7 @@ func checkOwnerOnly(t *testing.T, dir, key string) {
 		if strings.Count(s, "(") != 1 || !strings.HasPrefix(s[strings.Index(s, "("):], "(A;") {
 			t.Errorf("%s: ACL %s, want one entry for %s", path, s, sid)
 		}
-		if err := checkPrivate(path); err != nil {
+		if err := private.Check(path); err != nil {
 			t.Error(err)
 		}
 	}

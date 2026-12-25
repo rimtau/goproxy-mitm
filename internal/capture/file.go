@@ -1,13 +1,27 @@
 package capture
 
 import (
-	"errors"
+	"bytes"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
-var errTODO = errors.New("capture: not implemented")
+const (
+	defaultOpenAfter    = 10 * time.Second
+	defaultRetryAfter   = 30 * time.Second
+	defaultReportEvery  = 30 * time.Second
+	defaultCloseTimeout = 5 * time.Second
+	defaultMemoryLimit  = 64 << 20
+	queueLength         = 4096
+)
 
 // Config cấu hình việc ghi flow ra file. Giá trị 0 của các khoảng thời gian dùng mặc định.
 type Config struct {
@@ -27,76 +41,254 @@ type Config struct {
 	disk         disk
 }
 
-// File ghi flow ra file.
-type File struct{}
+// File ghi flow ra file. Việc ghi chạy trong một goroutine riêng, nên đĩa chậm hay lỗi
+// không ảnh hưởng tới request.
+type File struct {
+	core   core
+	cfg    Config
+	losses *losses
+	files  *rotator
+	lock   io.Closer // nil khi dùng đĩa giả
+	queue  chan item
+	done   chan struct{} // đóng khi goroutine ghi dừng
+
+	mu        sync.Mutex
+	closed    bool
+	abandoned bool // Close đã thôi chờ
+	pending   int  // số flow trong hàng đợi, không tính dòng "open"
+}
+
+type item struct {
+	flow Flow
+	held int64
+}
 
 // Open mở hoặc tạo file flow. warnings là các dòng cần báo cho người dùng.
-func Open(cfg Config) (f *File, warnings []string, err error) { return nil, nil, errTODO }
+func Open(cfg Config) (f *File, warnings []string, err error) {
+	setDefault(&cfg.OpenAfter, defaultOpenAfter)
+	setDefault(&cfg.RetryAfter, defaultRetryAfter)
+	setDefault(&cfg.ReportEvery, defaultReportEvery)
+	setDefault(&cfg.CloseTimeout, defaultCloseTimeout)
+	setDefault(&cfg.memoryLimit, defaultMemoryLimit)
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+	f = &File{cfg: cfg, queue: make(chan item, queueLength), done: make(chan struct{})}
+	if cfg.disk == nil {
+		cfg.disk = osDisk{}
+		if f.lock, warnings, err = prepare(cfg.Path, cfg.MaxFiles); err != nil {
+			return nil, nil, fmt.Errorf("capture.file: %w", err)
+		}
+	}
+	f.files = &rotator{disk: cfg.disk, path: cfg.Path, maxSize: cfg.MaxFile, maxFiles: cfg.MaxFiles}
+	if err := f.files.open(); err != nil {
+		if f.lock != nil {
+			f.lock.Close()
+		}
+		return nil, nil, fmt.Errorf("capture.file: %w", err)
+	}
+	f.losses = &losses{log: cfg.Logger, every: cfg.ReportEvery}
+
+	var run [3]byte
+	rand.Read(run[:])
+	var count atomic.Int64
+	f.core = core{
+		maxBody: cfg.MaxBody, openAfter: cfg.OpenAfter,
+		redact: newRedactor(cfg.RedactHeaders, cfg.RedactQuery),
+		memory: &budget{limit: cfg.memoryLimit},
+		emit:   f.enqueue, dropped: func() { f.losses.add(overloaded) },
+		newID: func() string { return fmt.Sprintf("%s-%d", hex.EncodeToString(run[:]), count.Add(1)) },
+	}
+	go f.write()
+	return f, warnings, nil
+}
+
+func setDefault[T comparable](v *T, def T) {
+	var zero T
+	if *v == zero {
+		*v = def
+	}
+}
 
 // Wrap trả về RoundTripper ghi lại mọi request đi qua next.
-func (f *File) Wrap(next http.RoundTripper) http.RoundTripper { return next }
+func (f *File) Wrap(next http.RoundTripper) http.RoundTripper { return &recorder{&f.core, next} }
 
 // Interrupt báo rằng các request còn lại sắp bị proxy cắt.
-func (f *File) Interrupt() {}
+func (f *File) Interrupt() { f.core.interrupting.Store(true) }
 
-// Close ghi nốt các flow còn lại.
-func (f *File) Close() error { return nil }
+func (f *File) memoryUsed() int64 { return f.core.memory.used.Load() }
 
-// Interrupt không có tác dụng.
-func (m *Memory) Interrupt() {}
+const overloaded = "too many flows are waiting to be written"
 
-// disk là các thao tác file mà việc ghi flow cần. Test thay bằng đĩa giả.
-type disk interface {
-	Open(path string) (diskFile, error) // file có sẵn
-	Create(path string) (diskFile, error)
-	Rename(from, to string) error
-	Remove(path string) error
-	Exists(path string) (bool, error)
+// enqueue giao flow cho goroutine ghi, không bao giờ chờ.
+func (f *File) enqueue(flow Flow, held int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.closed {
+		select {
+		case f.queue <- item{flow, held}:
+			if flow.State != StateOpen {
+				f.pending++
+			}
+			return
+		default:
+		}
+	}
+	f.core.memory.release(held)
+	if flow.State != StateOpen {
+		f.losses.add(overloaded)
+	}
 }
 
-type diskFile interface {
-	WriteAt(b []byte, off int64) (int, error)
-	ReadAt(b []byte, off int64) (int, error)
-	Truncate(size int64) error
-	Size() (int64, error)
-	Close() error
+// write là goroutine ghi. Nó dừng khi queue đóng, hoặc sau lần ghi đang dở nếu Close đã
+// thôi chờ.
+func (f *File) write() {
+	defer close(f.done)
+	defer func() {
+		f.files.close()
+		if f.lock != nil {
+			f.lock.Close()
+		}
+	}()
+	var buf bytes.Buffer
+	var retryAt time.Time // khác 0 khi lần ghi gần nhất bị lỗi
+	reason := ""
+	for it := range f.queue {
+		final := it.flow.State != StateOpen
+		lost := ""
+		if !retryAt.IsZero() && time.Now().Before(retryAt) {
+			lost = reason
+		} else if err := encode(&buf, &it.flow); err != nil {
+			lost = "cannot encode flow: " + err.Error()
+		} else if int64(buf.Len()) > f.cfg.MaxFile {
+			lost = "flow is larger than max_file_bytes"
+		} else if err := f.files.write(buf.Bytes()); err != nil {
+			reason = "cannot write: " + err.Error()
+			lost, retryAt = reason, time.Now().Add(f.cfg.RetryAfter)
+		} else if !retryAt.IsZero() {
+			retryAt = time.Time{}
+			f.cfg.Logger.Info("flows are being recorded again", "file", f.cfg.Path)
+		}
+		if buf.Cap() > 1<<20 {
+			buf = bytes.Buffer{}
+		}
+		f.core.memory.release(it.held)
+		if final && !f.settle(lost) {
+			return
+		}
+	}
 }
 
-// Record là một dòng trong file flow.
-type Record struct {
-	Version       int       `json:"v"`
-	ID            string    `json:"id"`
-	State         string    `json:"state"`
-	InterruptedBy string    `json:"interrupted_by,omitempty"`
-	Error         string    `json:"error,omitempty"`
-	Start         time.Time `json:"start"`
-	DurationMS    int64     `json:"duration_ms"`
-	Method        string    `json:"method"`
-	Host          string    `json:"host"`
-	URL           string    `json:"url"`
-	Request       Message   `json:"request"`
-	Response      *Message  `json:"response,omitempty"`
+// settle ghi nhận kết quả của một flow. Trả về false nếu Close đã thôi chờ; khi đó flow
+// này đã được tính là mất.
+func (f *File) settle(lost string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.abandoned {
+		return false
+	}
+	f.pending--
+	if lost != "" {
+		f.losses.add(lost)
+	}
+	return true
 }
 
-// Message là một chiều của flow.
-type Message struct {
-	Status    int         `json:"status,omitempty"`
-	Headers   http.Header `json:"headers"`
-	Size      int64       `json:"size"`           // số byte đã đi qua
-	Captured  int64       `json:"captured"`       // số byte có trong bản ghi
-	Truncated bool        `json:"truncated"`      // bản ghi ngắn hơn Size
-	Complete  bool        `json:"complete"`       // body đã đi hết
-	Body      string      `json:"body,omitempty"` // văn bản UTF-8
-	Base64    []byte      `json:"body_base64,omitempty"`
+// Close kết thúc các flow còn lại, ghi nốt trong CloseTimeout, rồi báo tổng số flow đã mất.
+func (f *File) Close() error {
+	f.core.interruptAll()
+	f.mu.Lock()
+	if f.closed {
+		f.mu.Unlock()
+		return nil
+	}
+	f.closed = true
+	close(f.queue)
+	f.mu.Unlock()
+
+	var err error
+	timer := time.NewTimer(f.cfg.CloseTimeout)
+	defer timer.Stop()
+	select {
+	case <-f.done:
+	case <-timer.C:
+		f.mu.Lock()
+		f.abandoned = true
+		f.losses.addMany(f.pending)
+		f.mu.Unlock()
+		err = fmt.Errorf("capture: gave up writing to %s after %v", f.cfg.Path, f.cfg.CloseTimeout)
+	}
+	f.losses.close()
+	return err
 }
 
-func redactHeaders(h http.Header, names map[string]bool, query map[string]bool) http.Header { return h }
+func encode(buf *bytes.Buffer, f *Flow) error {
+	buf.Reset()
+	enc := json.NewEncoder(buf)
+	enc.SetEscapeHTML(false)
+	return enc.Encode(newRecord(f))
+}
 
-func redactURL(s string, query map[string]bool) string { return s }
+// losses đếm các flow không được ghi và cảnh báo gộp, để log không bị tràn.
+type losses struct {
+	log   *slog.Logger
+	every time.Duration
 
-// nameSet cộng extra vào defaults, viết thường.
-func nameSet(defaults, extra []string) map[string]bool { return nil }
+	mu      sync.Mutex
+	total   int
+	waiting map[string]int // chưa báo, theo lý do
+	timer   *time.Timer    // khác nil khi vừa báo xong
+	closed  bool
+}
 
-var defaultHeaders, defaultQuery []string
+func (l *losses) add(reason string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.total++
+	if l.closed {
+		return
+	}
+	if l.waiting == nil {
+		l.waiting = make(map[string]int)
+	}
+	l.waiting[reason]++
+	if l.timer == nil {
+		l.report()
+	}
+}
 
-func (f *File) memoryUsed() int64 { return 0 }
+// addMany cộng n flow vào tổng mà không cảnh báo riêng.
+func (l *losses) addMany(n int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.total += n
+}
+
+// report in các flow chưa báo rồi hẹn lần báo sau. Phải giữ mu.
+func (l *losses) report() {
+	l.timer = nil
+	if len(l.waiting) == 0 || l.closed {
+		return
+	}
+	for reason, n := range l.waiting {
+		l.log.Warn("flows were not recorded; traffic is not affected", "count", n, "reason", reason)
+	}
+	clear(l.waiting)
+	l.timer = time.AfterFunc(l.every, func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.report()
+	})
+}
+
+func (l *losses) close() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.closed = true
+	if l.timer != nil {
+		l.timer.Stop()
+	}
+	if l.total > 0 {
+		l.log.Warn("total flows not recorded in this run", "count", l.total)
+	}
+}

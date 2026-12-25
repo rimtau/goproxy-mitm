@@ -61,7 +61,7 @@ func (s *Server) intercept(client, server *readAhead, host, port string) (seen [
 	if insecure {
 		s.log.Warn("server certificate is not checked (tls.insecure_hosts)", "host", name)
 	}
-	c := &decryptedConn{Conn: tc, server: s, name: name, urlHost: urlHost(name, port)}
+	c := &decryptedConn{Conn: tc, server: s, connectHost: host, name: name, urlHost: urlHost(name, port)}
 	c.first.Store(server)
 	c.origin = upstream.NewOrigin(upstream.OriginConfig{
 		ServerName: name, RootCAs: s.decrypt.RootCAs, Insecure: insecure,
@@ -183,6 +183,7 @@ func isRejection(err error) bool {
 type decryptedConn struct {
 	*tls.Conn
 	server        *Server
+	connectHost   string // host trong CONNECT
 	name, urlHost string
 	origin        *upstream.Origin
 	transport     http.RoundTripper
@@ -219,7 +220,7 @@ func (c *decryptedConn) Close() error {
 }
 
 // handleDecrypted phục vụ một request bên trong kết nối đã giải mã.
-func (s *Server) handleDecrypted(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleDecrypted(w *summaryWriter, r *http.Request) {
 	c := r.Context().Value(decryptedKey{}).(*decryptedConn)
 	s.silent.works(c.name)
 	// Request luôn tới server của kết nối này, dù client ghi URL nào.
@@ -232,7 +233,7 @@ func (s *Server) handleDecrypted(w http.ResponseWriter, r *http.Request) {
 			"status", http.StatusNotImplemented, "hint", "add the host to tls.passthrough")
 		http.Error(w, "proxy: WebSocket does not work on decrypted hosts; add "+c.name+" to tls.passthrough", http.StatusNotImplemented)
 	default:
-		s.forward(w, r, c.transport)
+		s.forward(w, r, s.pickTransport(c.origin, c.transport, r, c.connectHost, c.name))
 	}
 }
 

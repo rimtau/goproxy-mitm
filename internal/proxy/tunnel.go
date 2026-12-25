@@ -13,7 +13,7 @@ import (
 const tunnelBufferSize = 32 << 10
 
 // connect xử lý CONNECT: nối tới server trước, thành công mới trả 200.
-func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
+func (s *Server) connect(w *summaryWriter, r *http.Request) {
 	addr := r.URL.Host
 	host, port, err := net.SplitHostPort(addr)
 	if n, perr := strconv.ParseUint(port, 10, 16); err != nil || perr != nil || host == "" || n == 0 {
@@ -32,6 +32,7 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "client: cannot take over connection", http.StatusInternalServerError)
 		return
 	}
+	w.skip = true
 	// Client có thể gửi dữ liệu ngay sau CONNECT mà không đợi 200.
 	early, _ := buf.Reader.Peek(buf.Reader.Buffered())
 
@@ -64,7 +65,9 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 	} else {
 		early = nil // c trả lại các byte này
 	}
-	if err := t.run(early); err != nil {
+	err = t.run(early)
+	w.skip, w.status, w.bytes = false, http.StatusOK, t.moved.Load()
+	if err != nil {
 		s.log.Debug("tunnel closed", "host", addr, "err", err)
 	}
 }
@@ -107,6 +110,7 @@ type tunnel struct {
 	client, server net.Conn
 	halfClose      time.Duration
 	halfClosed     atomic.Bool
+	moved          atomic.Int64 // tổng số byte đã chuyển, cả hai chiều
 }
 
 func (t *tunnel) close() {
@@ -145,7 +149,9 @@ func (t *tunnel) pipe(dst, src net.Conn, early []byte, srcName, dstName string) 
 
 func (t *tunnel) copy(dst, src net.Conn, early []byte, srcName, dstName string) error {
 	if len(early) > 0 {
-		if _, err := dst.Write(early); err != nil {
+		n, err := dst.Write(early)
+		t.moved.Add(int64(n))
+		if err != nil {
 			return &stageError{dstName, err}
 		}
 	}
@@ -154,7 +160,9 @@ func (t *tunnel) copy(dst, src net.Conn, early []byte, srcName, dstName string) 
 		n, rerr := src.Read(buf)
 		if n > 0 {
 			t.extendIfHalfClosed()
-			if _, err := dst.Write(buf[:n]); err != nil {
+			written, err := dst.Write(buf[:n])
+			t.moved.Add(int64(written))
+			if err != nil {
 				return &stageError{dstName, err}
 			}
 			t.extendIfHalfClosed()

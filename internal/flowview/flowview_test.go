@@ -98,7 +98,7 @@ func TestListColumns(t *testing.T) {
 	if got := strings.Fields(lines[0]); strings.Join(got, " ") != "ID TIME METHOD HOST STATUS SIZE DURATION PATH" {
 		t.Errorf("header = %q", got)
 	}
-	for _, want := range []string{"r-1", start.Local().Format("2006-01-02 15:04:05"), "GET", "api.example.com", "200", "5.0 MB", "340ms", "/path"} {
+	for _, want := range []string{"r-1", r.Start.Local().Format("2006-01-02 15:04:05"), "GET", "api.example.com", "200", "5.0 MB", "340ms", "/path"} {
 		if !strings.Contains(lines[1], want) {
 			t.Errorf("line %q lacks %q", lines[1], want)
 		}
@@ -296,25 +296,30 @@ func TestDecompressionBombs(t *testing.T) {
 		return buf.Bytes()
 	}
 	gz := bomb("gzip")
-	for header, body := range map[string][]byte{
-		"gzip": gz, "br": bomb("br"), "zstd": bomb("zstd"), "gzip, gzip": compress(t, "gzip", gz),
+	for header, make := range map[string]func() []byte{
+		"gzip": func() []byte { return gz }, "gzip, gzip": func() []byte { return compress(t, "gzip", gz) },
+		"br": func() []byte { return bomb("br") }, "zstd": func() []byte { return bomb("zstd") },
 	} {
-		if len(body) > 4<<20 {
-			t.Fatalf("%s: bomb has %d bytes", header, len(body))
-		}
-		path := flowFile(t, record("r-1", "a.example", body, "Content-Encoding", header))
-		var out countWriter
-		var warn bytes.Buffer
-		if err := Show(&out, &warn, path, "r-1"); err != nil {
-			t.Fatal(err)
-		}
-		if out.n < 10<<20 || out.n > 11<<20 || !strings.Contains(string(out.tail)+warn.String(), "cut at 10 MB") {
-			t.Errorf("%s: show wrote %d bytes, ends with %q, warns %q", header, out.n, out.tail, &warn)
-		}
-		out, warn = countWriter{}, bytes.Buffer{}
-		if err := Body(&out, &warn, path, "r-1", "response"); err != nil || out.n != 100<<20 || !strings.Contains(warn.String(), "cut at 100 MB") {
-			t.Errorf("%s: Body wrote %d bytes, %v, warns %q", header, out.n, err, &warn)
-		}
+		t.Run(header, func(t *testing.T) {
+			t.Parallel()
+			body := make()
+			if len(body) > 4<<20 {
+				t.Fatalf("bomb has %d bytes", len(body))
+			}
+			path := flowFile(t, record("r-1", "a.example", body, "Content-Encoding", header))
+			var out countWriter
+			var warn bytes.Buffer
+			if err := Show(&out, &warn, path, "r-1"); err != nil {
+				t.Fatal(err)
+			}
+			if out.n < 10<<20 || out.n > 11<<20 || !strings.Contains(string(out.tail)+warn.String(), "cut at 10 MB") {
+				t.Errorf("%s: show wrote %d bytes, ends with %q, warns %q", header, out.n, out.tail, &warn)
+			}
+			out, warn = countWriter{}, bytes.Buffer{}
+			if err := Body(&out, &warn, path, "r-1", "response"); err != nil || out.n != 100<<20 || !strings.Contains(warn.String(), "cut at 100 MB") {
+				t.Errorf("%s: Body wrote %d bytes, %v, warns %q", header, out.n, err, &warn)
+			}
+		})
 	}
 	many := strings.TrimSuffix(strings.Repeat("gzip, ", 50), ", ")
 	if s := show(t, flowFile(t, record("r-1", "a.example", gz, "Content-Encoding", many)), "r-1"); !strings.Contains(s, "cannot decompress") {
@@ -342,7 +347,7 @@ func TestTerminalControlsAreEscaped(t *testing.T) {
 	r.Method, r.URL = "GET"+evil, "https://h/"+evil+"\nfake line"
 	r.State, r.InterruptedBy, r.Error = "interrupted", evil, evil
 	r.Request.Headers = http.Header{"Cookie" + evil: {evil + "\nInjected: yes"}}
-	r.Request.Body, r.Request.Captured, r.Request.Size = "body\tok\nnext\r\nxin chào "+strings.ToValidUTF8(evil, ""), 1, 1
+	r.Request.Body, r.Request.Captured, r.Request.Size = "body\tok\nnext\r\nxin chào "+strings.ReplaceAll(strings.ToValidUTF8(evil, ""), "\x00", ""), 1, 1
 	r.Response.Base64 = compress(t, "gzip", []byte("zipped \x1b[2Jtext"))
 	r.Response.Headers.Set("Content-Encoding", "gzip")
 	bin := record("r-2", "b", []byte{0, 1, 2}, "Content-Type", "x/"+evil)

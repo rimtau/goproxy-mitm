@@ -77,6 +77,8 @@ type Server struct {
 	http      *http.Server
 	transport http.RoundTripper // cho HTTP thường, đã gắn bộ ghi flow
 	recorder  Recorder
+	never     upstream.HostList // không bao giờ ghi
+	only      upstream.HostList // rỗng là ghi mọi host
 
 	decrypt   *Decrypt // nil nếu không giải mã
 	decrypted connQueue
@@ -97,6 +99,8 @@ func New(cfg Config) *Server {
 		halfClose: cfg.HalfCloseTimeout,
 		idle:      cfg.IdleTimeout,
 		recorder:  cfg.Recorder,
+		never:     cfg.NeverRecord,
+		only:      cfg.OnlyRecord,
 		decrypted: newConnQueue(),
 		tunnels:   make(map[*tunnel]struct{}),
 	}
@@ -130,8 +134,8 @@ func New(cfg Config) *Server {
 			ErrorLog:          slog.NewLogLogger(s.log.Handler(), slog.LevelWarn),
 		}
 	}
-	s.http = server(s.handle)
-	s.inner = server(s.handleDecrypted)
+	s.http = server(s.summarize(s.handle))
+	s.inner = server(s.summarize(s.handleDecrypted))
 	s.inner.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
 		return context.WithValue(ctx, decryptedKey{}, c)
 	}
@@ -173,6 +177,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	for _, srv := range []*http.Server{s.http, s.inner} {
 		if e := srv.Shutdown(ctx); e != nil {
 			err = e
+			if s.recorder != nil {
+				s.recorder.Interrupt()
+			}
 			srv.Close()
 		}
 	}
@@ -180,14 +187,14 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	return err
 }
 
-func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handle(w *summaryWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodConnect:
 		s.connect(w, r)
 	case r.URL.Scheme != "http" || r.URL.Host == "":
 		s.badRequest(w, "client: this is an HTTP proxy; send an absolute http:// URL or use CONNECT")
 	default:
-		s.forward(w, r, s.transport)
+		s.forward(w, r, s.pickTransport(s.upstream, s.transport, r, r.URL.Hostname()))
 	}
 }
 
@@ -206,16 +213,7 @@ func (s *Server) upstreamError(w http.ResponseWriter, r *http.Request, err error
 	if errors.Is(err, upstream.ErrLoop) {
 		status = http.StatusLoopDetected
 	}
-	// http.Transport có thể bọc thêm lỗi; lấy đúng lỗi đã ghi rõ chặng. Lỗi khác có
-	// thể chứa dữ liệu server gửi, nên chỉ ghi loại lỗi.
-	msg := "server: " + upstream.Reason(err)
-	if e, ok := errors.AsType[*upstream.DialError](err); ok {
-		msg = e.Error()
-	} else if e, ok := errors.AsType[*upstream.ProxyError](err); ok {
-		msg = e.Error()
-	} else if e, ok := errors.AsType[*upstream.TLSError](err); ok {
-		msg = e.Error()
-	}
+	msg := upstream.Describe(err)
 	s.log.Warn("request failed", "method", r.Method, "host", r.URL.Host, "status", status, "err", msg)
 	http.Error(w, msg, status)
 }

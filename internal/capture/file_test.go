@@ -849,3 +849,33 @@ func TestFileConcurrentFlows(t *testing.T) {
 		t.Errorf("%d ids, %d bodies, want %d", len(ids), len(bodies), n)
 	}
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// Flow kết thúc đúng lúc proxy tắt vẫn phải được ghi đúng một lần.
+func TestFileFlowEndingDuringClose(t *testing.T) {
+	for i := range 2000 {
+		cfg, _ := config(t)
+		d := newFakeDisk()
+		cfg.disk = d
+		f, _, err := Open(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt := f.Wrap(roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Header: http.Header{}, ContentLength: -1, Body: io.NopCloser(strings.NewReader("x"))}, nil
+		}))
+		req, _ := http.NewRequest("GET", "http://a.example/", nil)
+		resp, _ := rt.RoundTrip(req)
+		io.Copy(io.Discard, resp.Body)
+		var wg sync.WaitGroup
+		wg.Go(func() { resp.Body.Close() })
+		f.Close()
+		wg.Wait()
+		if n := bytes.Count(d.content(cfg.Path), []byte("\n")); n != 1 {
+			t.Fatalf("round %d: %d records, want 1", i, n)
+		}
+	}
+}
