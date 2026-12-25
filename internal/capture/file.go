@@ -20,7 +20,7 @@ const (
 	defaultReportEvery  = 30 * time.Second
 	defaultCloseTimeout = 5 * time.Second
 	defaultMemoryLimit  = 64 << 20
-	queueLength         = 4096
+	defaultQueueLength  = 4096
 )
 
 // Config cấu hình việc ghi flow ra file. Giá trị 0 của các khoảng thời gian dùng mặc định.
@@ -38,6 +38,7 @@ type Config struct {
 	ReportEvery  time.Duration // khoảng cách tối thiểu giữa hai cảnh báo mất flow
 	CloseTimeout time.Duration // thời gian Close chờ ghi nốt
 	memoryLimit  int64
+	queueLength  int
 	disk         disk
 }
 
@@ -70,10 +71,11 @@ func Open(cfg Config) (f *File, warnings []string, err error) {
 	setDefault(&cfg.ReportEvery, defaultReportEvery)
 	setDefault(&cfg.CloseTimeout, defaultCloseTimeout)
 	setDefault(&cfg.memoryLimit, defaultMemoryLimit)
+	setDefault(&cfg.queueLength, defaultQueueLength)
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	f = &File{cfg: cfg, queue: make(chan item, queueLength), done: make(chan struct{})}
+	f = &File{cfg: cfg, queue: make(chan item, cfg.queueLength), done: make(chan struct{})}
 	if cfg.disk == nil {
 		cfg.disk = osDisk{}
 		if f.lock, warnings, err = prepare(cfg.Path, cfg.MaxFiles); err != nil {

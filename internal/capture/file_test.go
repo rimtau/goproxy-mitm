@@ -548,12 +548,18 @@ func checkTotal(t *testing.T, log *syncBuffer, want int) {
 	}
 }
 
+// Đĩa treo không được làm request chờ, dù hết RAM hay hết chỗ trong hàng đợi trước.
 func TestFileDiskHangs(t *testing.T) {
+	t.Run("RAM", func(t *testing.T) { testDiskHangs(t, 64<<10, 0) })
+	t.Run("hàng đợi", func(t *testing.T) { testDiskHangs(t, 0, 8) })
+}
+
+func testDiskHangs(t *testing.T, memory int64, queue int) {
 	cfg, log := config(t)
 	d := newFakeDisk()
 	d.hang = make(chan struct{})
 	defer close(d.hang)
-	cfg.disk, cfg.memoryLimit, cfg.CloseTimeout, cfg.ReportEvery = d, 64<<10, 200*time.Millisecond, time.Hour
+	cfg.disk, cfg.memoryLimit, cfg.queueLength, cfg.CloseTimeout, cfg.ReportEvery = d, memory, queue, 200*time.Millisecond, time.Hour
 	f := open(t, cfg)
 	c := newChain(t, f, echo)
 	start := time.Now()
