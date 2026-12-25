@@ -16,7 +16,7 @@ Client --TLS (cert do CA nội bộ ký)--> Proxy --[upstream proxy]--TLS (cert 
 ## 2. Ngôn ngữ
 
 Go, bản stable mới nhất. Ưu tiên thư viện chuẩn: `crypto/tls`, `crypto/x509`, `net/http`.
-Thư viện ngoài được phép: `golang.org/x/net` (SOCKS5, HTTP/2, WebSocket), một thư viện đọc YAML.
+Thư viện ngoài được phép: `golang.org/x/net` (SOCKS5, HTTP/2, WebSocket) và `go.yaml.in/yaml/v3` (đọc YAML). Ghim phiên bản trong `go.mod`.
 Thêm thư viện khác phải hỏi trước.
 
 ## 3. Phạm vi
@@ -84,7 +84,10 @@ Thêm thư viện khác phải hỏi trước.
 - Rule xét từ trên xuống, khớp đầu tiên thắng. Không khớp thì dùng `default`.
 - Proxy lỗi thì trả 502, **không tự chuyển sang direct**, vì sẽ lộ IP thật.
 - Với `http://`, `https://`, `socks5h://`: không được phân giải DNS của host đích tại local.
-- `Proxy-Authorization` chỉ gửi tới proxy, không bao giờ tới server đích.
+- `Proxy-Authorization` chỉ gửi tới proxy, không bao giờ tới server đích. Giá trị do client gửi luôn bị bỏ, không chuyển tới upstream hay server đích.
+- Upstream trả 407 thì client nhận 502 ghi rõ sai xác thực, không nhận 407.
+- Upstream `https://` có thể khai báo `ca_file`: các CA trong file được tin thêm bên cạnh CA của hệ thống, chỉ để xác thực đúng upstream đó. Không ảnh hưởng tới việc kiểm tra chứng chỉ của server đích hay upstream khác. `insecure_hosts` không áp dụng cho upstream.
+- Upstream treo thì hết timeout phải trả 502. Timeout: kết nối TCP 10 giây, TLS với proxy 10 giây, chờ proxy trả lời CONNECT hoặc SOCKS5 30 giây.
 - Connection pool tách riêng theo từng upstream.
 - Phân biệt rõ lỗi: không kết nối được proxy, sai xác thực (407), proxy không tới được đích, lỗi TLS của server.
 
@@ -119,8 +122,14 @@ capture:
   redact_headers: [Authorization, Cookie, Set-Cookie, Proxy-Authorization]
 ```
 
-- `*.example.com` khớp mọi subdomain, không khớp chính `example.com`.
-- Mật khẩu chỉ đọc từ biến môi trường, không in ra log.
+- Chạy với `-config file.yaml`. Không có cờ này thì mọi kết nối là `direct`. `-listen` trên dòng lệnh được ưu tiên hơn `listen` trong file; cả hai đều phải hợp lệ.
+- `default` bắt buộc có. Rule và `default` phải trỏ tới `direct` hoặc một upstream đã khai báo; `direct` là tên dành riêng.
+- `*.example.com` khớp mọi subdomain, không khớp chính `example.com`. Không phân biệt hoa thường, bỏ dấu chấm cuối. Rule chỉ xét host, không xét cổng.
+- URL của upstream phải có cổng, không có path, query hay `user:pass@`.
+- Mật khẩu chỉ đọc từ biến môi trường, không in ra log hay thông báo lỗi. `username_env` và `password_env` phải khai báo cùng nhau; biến bị thiếu hoặc rỗng thì dừng.
+- `ca_file` (tùy chọn) chỉ dùng cho upstream `https://`. Đường dẫn tương đối tính từ thư mục chứa file cấu hình.
+- Mục `tls` (tới M3) và `capture` (tới M5) được đọc và kiểm tra, nhưng in cảnh báo là chưa có tác dụng.
+- Trường lạ, trường trùng, hoặc nhiều tài liệu YAML trong một file: báo lỗi và dừng.
 - Mặc định chỉ nghe `127.0.0.1`. Trước mốc M4b chỉ cho phép địa chỉ loopback, địa chỉ khác thì từ chối khởi động. Từ M4b, nghe địa chỉ khác phải bật xác thực client, nếu không thì từ chối khởi động.
 - Sai cấu hình: báo đúng trường bị sai và dừng.
 
@@ -131,7 +140,11 @@ capture:
 - Xóa hop-by-hop header theo RFC 9110.
 - Có timeout cho kết nối, TLS handshake và header. Không đặt timeout tổng cho response, để SSE và tải file lớn vẫn chạy.
 - Client ngắt giữa chừng thì hủy request phía server.
-- Phát hiện request trỏ về chính proxy để tránh vòng lặp.
+- Phát hiện request trỏ về chính proxy để tránh vòng lặp, trả 508:
+  - Đi `direct`: so IP thật lúc mở kết nối.
+  - Đi qua upstream: chỉ chặn khi đích là loopback và trùng cổng proxy đang nghe. Loopback gồm `127.0.0.0/8`, `::1`, dạng IPv4-mapped IPv6, `localhost` và `localhost.`. Cổng khác thì đi theo rule bình thường.
+  - URL của upstream trỏ về chính proxy thì từ chối khởi động.
+- Hạn chế đã biết: khi đi qua upstream, tên miền khác `localhost` mà trỏ về proxy thì không bị phát hiện, vì không được phân giải DNS của đích tại local.
 - Hạn chế đã biết: `net/http` không giữ nguyên thứ tự và kiểu chữ hoa/thường của header.
 - Hạn chế đã biết: khi server gửi `Connection: close, X-Hop`, `net/http` xóa header `Connection` trước khi proxy đọc được, nên `X-Hop` vẫn tới client. Các hop-by-hop header chuẩn vẫn bị xóa.
 
@@ -147,6 +160,9 @@ capture:
 - Test đủ http, https, socks5, socks5h, direct; có và không có xác thực.
 - Test chứng minh proxy chết thì không có kết nối trực tiếp nào tới đích.
 - Test chứng minh `socks5h` gửi hostname, không gửi IP.
+- Test chứng minh `Proxy-Authorization` của client bị bỏ, và server đích không nhận header này khi đi `direct` hoặc SOCKS5.
+- Test chứng minh mật khẩu proxy không xuất hiện trong log hay thông báo lỗi.
+- Test: upstream trả 407 thì client nhận 502; upstream treo thì hết timeout trả 502 và không rò goroutine.
 
 **M3. Giải mã HTTPS**
 - `curl --cacert ca.pem -x http://127.0.0.1:8080 https://example.com` trả 200.
