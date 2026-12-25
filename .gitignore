@@ -1,0 +1,22 @@
+# CA và private key: không bao giờ commit
+*.pem
+*.key
+*.crt
+*.cer
+*.der
+*.p12
+*.pfx
+
+# Flow đã ghi
+*.jsonl
+*.jsonl.*
+/flows/
+
+# File build và test
+/bin/
+/dist/
+/proxy
+*.exe
+*.test
+*.out
+*.prof
