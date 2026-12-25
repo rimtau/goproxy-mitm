@@ -193,14 +193,16 @@ func (p *proxied) dialSOCKSLocalDNS(ctx context.Context, addr string) (net.Conn,
 }
 
 func (p *proxied) lookup(ctx context.Context, host string) ([]netip.Addr, error) {
+	// localhost luôn là loopback (RFC 6761). File hosts của Windows không có tên này,
+	// và "localhost." thì hệ nào cũng có thể hỏi ra DNS.
+	if normalizeHost(host) == "localhost" {
+		return []netip.Addr{netip.AddrFrom4([4]byte{127, 0, 0, 1}), netip.IPv6Loopback()}, nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, p.dialer.timeout)
 	defer cancel()
 	resolver := p.dialer.resolver
 	if resolver == nil {
 		resolver = net.DefaultResolver
-	}
-	if normalizeHost(host) == "localhost" {
-		host = "localhost" // "localhost." không có trong file hosts
 	}
 	ips, err := resolver.LookupNetIP(ctx, "ip", host)
 	if err == nil && len(ips) == 0 {
