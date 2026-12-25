@@ -27,11 +27,24 @@ Làm lần lượt từ trên xuống, trong cùng một cửa sổ Terminal tr�
 
 ### 1. Build
 
-Cần `git` và [Go](https://go.dev/dl/) 1.21 trở lên. Go cũ hơn phiên bản ghi trong `go.mod` sẽ tự tải đúng phiên bản. Kho này là private, nên `git` phải đăng nhập được vào GitHub.
+Cần [Go](https://go.dev/dl/) 1.21 trở lên. Go cũ hơn phiên bản ghi trong `go.mod` sẽ tự tải đúng phiên bản. Kho này là private, nên lấy mã nguồn theo một trong hai cách:
+
+**Tải ZIP**, nếu `git` trên máy chưa đăng nhập GitHub: mở [trang của kho](https://github.com/rimtau/goproxy-mitm) trong trình duyệt đã đăng nhập, bấm **Code** > **Download ZIP**. Nếu trong Downloads vẫn là file `.zip` thì bấm đúp để giải nén. Rồi:
+
+```
+cd ~/Downloads/goproxy-mitm-main
+```
+
+**Hoặc dùng git**:
 
 ```
 git clone https://github.com/rimtau/goproxy-mitm.git
 cd goproxy-mitm
+```
+
+Sau đó build:
+
+```
 mkdir -p ~/proxy-debug
 go build -o ~/proxy-debug/proxy ./cmd/proxy
 cd ~/proxy-debug
@@ -72,7 +85,7 @@ Trong `nano`, sửa hai chỗ rồi bấm Ctrl+O, Enter, Ctrl+X:
 - `capture.hosts`: các host bạn muốn ghi. `*.example.com` không gồm chính `example.com`, nên cần cả hai mẫu nếu muốn ghi cả hai. Nên giữ `example.com` để thử ở bước 5.
 
 > [!IMPORTANT]
-> Khi bật proxy cho cả máy ở bước 6, **mọi ứng dụng theo cài đặt proxy của macOS đều đi qua `default`**, kể cả host trong `passthrough`. Nếu upstream tính tiền theo dung lượng, hãy đặt `default: direct` và chỉ đưa host cần thiết qua upstream. Khi đó các host còn lại thấy IP thật của bạn.
+> Cửa sổ Chrome riêng ở bước 6 chỉ đưa traffic của chính nó qua proxy. Còn khi bật proxy cho cả máy ở bước 7, **mọi ứng dụng theo cài đặt proxy của macOS đều đi qua `default`**, kể cả host trong `passthrough`. Nếu upstream tính tiền theo dung lượng, hãy đặt `default: direct` và chỉ đưa host cần thiết qua upstream. Khi đó các host còn lại thấy IP thật của bạn.
 >
 > ```yaml
 > rules:
@@ -134,9 +147,22 @@ curl -x http://127.0.0.1:8080 https://example.com
 
 Vẫn thấy HTML là CA đã được tin. Nếu báo `SSL certificate problem`, hãy chạy lại lệnh cài: khi hộp thoại bị hủy, chứng chỉ vẫn nằm trong Keychain nhưng chưa được tin.
 
-Thoát hẳn trình duyệt (Cmd+Q) rồi mở lại để nó nhận CA mới.
+### 6. Mở một cửa sổ Chrome riêng (khuyên dùng)
 
-### 6. Bật proxy cho cả máy
+```
+open -na "Google Chrome" --args --user-data-dir="$HOME/proxy-debug/chrome" --proxy-server="http://127.0.0.1:8080" --disable-quic
+```
+
+Chỉ cửa sổ này đi qua proxy. Chrome thường ngày và các ứng dụng khác không đổi, và bạn không phải sửa cài đặt mạng. Cửa sổ này dùng profile riêng trong `~/proxy-debug/chrome`, nên ban đầu chưa đăng nhập trang nào.
+
+Lần đầu, Chrome hiện hộp "Welcome to Google Chrome": bỏ chọn mục đặt làm trình duyệt mặc định nếu không muốn, rồi bấm **OK**. Nếu trang báo `NET::ERR_CERT_AUTHORITY_INVALID`, hãy làm lại phần cài CA ở bước 5, rồi thoát cửa sổ Chrome này và mở lại.
+
+> [!WARNING]
+> **WebRTC vẫn có thể đi ngoài proxy và làm lộ IP thật của bạn.** Trang gọi video, gọi thoại hay truyền dữ liệu trực tiếp dùng WebRTC qua UDP, mà proxy này không chuyển tiếp UDP. `--disable-quic` chỉ tắt HTTP/3, không tắt WebRTC.
+
+### 7. Bật proxy cho cả máy (chỉ khi cần)
+
+Dùng khi phải debug ứng dụng khác, hoặc trình duyệt khác Chrome. Nếu bước 6 đã đủ thì bỏ qua bước này. WebRTC cũng có thể đi ngoài proxy như ở bước 6.
 
 1. Mở menu Apple > **System Settings** > **Network**, chọn mạng đang dùng (ví dụ Wi-Fi) > **Details** > **Proxies**.
 2. Bật **Web proxy (HTTP)**, nhập server `127.0.0.1`, cổng `8080`.
@@ -150,9 +176,9 @@ networksetup -setwebproxy Wi-Fi 127.0.0.1 8080
 networksetup -setsecurewebproxy Wi-Fi 127.0.0.1 8080
 ```
 
-Cài đặt này riêng cho từng mạng. Một số ứng dụng không theo nó, trong đó có `curl`: vẫn phải dùng `-x`.
+Trình duyệt đang mở cần thoát hẳn (Cmd+Q) rồi mở lại để nhận CA mới. Cài đặt này riêng cho từng mạng. Một số ứng dụng không theo nó, trong đó có `curl`: vẫn phải dùng `-x`.
 
-### 7. Xem flow
+### 8. Xem flow
 
 Mở một trang thuộc `capture.hosts`, rồi:
 
@@ -166,9 +192,11 @@ Mở một trang thuộc `capture.hosts`, rồi:
 
 Thay `ID` bằng mã trong `flows list`. Các tùy chọn khác nằm ở mục [Xem flow](#xem-flow). Body được ghi nguyên văn, xem [Body không được che](#body-không-được-che).
 
-### 8. Tắt
+### 9. Tắt
 
-**Tắt proxy của macOS trước khi dừng chương trình**, nếu không trình duyệt và nhiều ứng dụng sẽ mất mạng. Tắt hai mục đã bật ở bước 6, hoặc:
+Thoát cửa sổ Chrome riêng (Cmd+Q khi đang ở cửa sổ đó).
+
+Nếu đã làm bước 7, **tắt proxy của macOS trước khi dừng chương trình**, nếu không trình duyệt và nhiều ứng dụng sẽ mất mạng. Tắt hai mục đã bật ở đó, hoặc:
 
 ```
 networksetup -setwebproxystate Wi-Fi off
@@ -181,11 +209,11 @@ Rồi bấm Ctrl+C ở cửa sổ đang chạy proxy, và xóa mật khẩu kh�
 unset UPSTREAM_USER UPSTREAM_PASS
 ```
 
-Lần sau chỉ cần vào `~/proxy-debug` rồi làm lại bước 3, 4 và 6. CA đã cài vẫn dùng được.
+Lần sau chỉ cần vào `~/proxy-debug` rồi làm lại bước 3, 4, rồi 6 hoặc 7. CA đã cài vẫn dùng được.
 
-### 9. Gỡ CA khi không dùng nữa
+### 10. Gỡ CA khi không dùng nữa
 
-Làm bước 8 trước. Xem tên CA đã cài:
+Làm bước 9 trước. Xem tên CA đã cài:
 
 ```
 security find-certificate -a -c "goproxy-mitm CA" ~/Library/Keychains/login.keychain-db | grep labl
@@ -197,7 +225,7 @@ Gỡ CA khỏi máy, thay `TÊN` bằng tên đó. macOS có thể hỏi mật k
 security delete-certificate -c "TÊN" -t ~/Library/Keychains/login.keychain-db
 ```
 
-Chạy lại lệnh `find-certificate`: không in gì là đã gỡ xong. Cuối cùng xóa CA cùng private key, rồi xóa thư mục chứa cấu hình và mọi flow đã ghi:
+Chạy lại lệnh `find-certificate`: không in gì là đã gỡ xong. Cuối cùng xóa CA cùng private key, rồi xóa thư mục chứa cấu hình, profile Chrome riêng và mọi flow đã ghi:
 
 ```
 rm -r ~/Library/Application\ Support/goproxy-mitm/ca
