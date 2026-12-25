@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/rimtau/goproxy-mitm/internal/private"
 )
 
 const (
@@ -66,7 +68,7 @@ func create(dir string) error {
 	}
 	defer os.RemoveAll(tmp) // không còn gì để xóa nếu đổi tên thành công
 	// Đặt quyền trước khi có key bên trong.
-	if err := makePrivate(tmp); err != nil {
+	if err := private.MakeDir(tmp); err != nil {
 		return err
 	}
 	der, key, err := generate(time.Now())
@@ -105,7 +107,7 @@ func load(dir string) (*Authority, error) {
 		return nil, err
 	}
 	for _, path := range []string{dir, keyPath} {
-		if err := checkPrivate(path); err != nil {
+		if err := private.Check(path); err != nil {
 			return nil, fmt.Errorf("ca: %w", err)
 		}
 	}

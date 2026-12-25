@@ -16,7 +16,7 @@ Client --TLS (cert do CA nội bộ ký)--> Proxy --[upstream proxy]--TLS (cert 
 ## 2. Ngôn ngữ
 
 Go, bản stable mới nhất. Ưu tiên thư viện chuẩn: `crypto/tls`, `crypto/x509`, `net/http`.
-Thư viện ngoài được phép: `golang.org/x/net` (SOCKS5, HTTP/2, WebSocket) `go.yaml.in/yaml/v3` (đọc YAML) và `golang.org/x/sys` (chỉ dùng để đặt quyền file trên Windows). Ghim phiên bản trong `go.mod`.
+Thư viện ngoài được phép: `golang.org/x/net` (SOCKS5, HTTP/2, WebSocket) `go.yaml.in/yaml/v3` (đọc YAML) và `golang.org/x/sys` (chỉ dùng để đặt quyền và khóa file trên Windows). Riêng lệnh xem flow được dùng `github.com/andybalholm/brotli` và `github.com/klauspost/compress` để giải nén br và zstd; phần proxy không dùng hai thư viện này. Ghim phiên bản trong `go.mod`.
 Thêm thư viện khác phải hỏi trước.
 
 ## 3. Phạm vi
@@ -90,6 +90,8 @@ Thêm thư viện khác phải hỏi trước.
 ### Log
 
 - Log và thông báo lỗi không chứa path, query, header hay body của request và response đã giải mã. Chỉ ghi method, host, status và lý do.
+- Mỗi request in một dòng tóm tắt khi kết thúc, kể cả khi không ghi flow, chỉ gồm method, host, status client nhận, dung lượng body của response và thời gian. Tunnel in một dòng `CONNECT` với tổng dung lượng hai chiều.
+- Ký tự điều khiển trong dữ liệu từ client và server không bao giờ được in nguyên dạng ra terminal.
 
 ### Hạn chế của v0.1 với host bị giải mã
 
@@ -147,8 +149,12 @@ default: tunnel
 
 capture:
   file: flows.jsonl
+  hosts: ["*.example.com"]
   max_body_bytes: 1048576
-  redact_headers: [Authorization, Cookie, Set-Cookie, Proxy-Authorization]
+  max_file_bytes: 104857600
+  max_files: 5
+  redact_headers: [X-Api-Key]
+  redact_query: [session]
 ```
 
 - Chạy với `-config file.yaml`. Không có cờ này thì mọi kết nối là `direct`. `-listen` trên dòng lệnh được ưu tiên hơn `listen` trong file; cả hai đều phải hợp lệ.
@@ -159,7 +165,12 @@ capture:
 - `reuse_connections` (tùy chọn) nhận `true` hoặc `false`; xem mục 5.
 - `ca_file` (tùy chọn) chỉ dùng cho upstream `https://`. Đường dẫn tương đối tính từ thư mục chứa file cấu hình.
 - `tls.passthrough` và `tls.insecure_hosts` dùng mẫu host giống rule. Riêng `passthrough` nhận thêm `"*"`. Mỗi mục trong `insecure_hosts` in một cảnh báo khi khởi động.
-- Mục `capture` (tới M5) được đọc và kiểm tra, nhưng in cảnh báo là chưa có tác dụng.
+- `capture`: xem mục 8. Không có `capture.file` thì không ghi gì và không tạo file; các trường `capture` khác khi đó chỉ được kiểm tra và in một cảnh báo.
+  - `file`: đường dẫn tương đối tính từ thư mục chứa file cấu hình.
+  - `hosts`: chỉ ghi các host khớp, cùng cú pháp với `passthrough`. Để trống thì ghi tất cả.
+  - `max_body_bytes`: mặc định 1 MiB cho mỗi chiều, tối đa 16 MiB. `0` là không ghi body.
+  - `max_file_bytes` (mặc định 100 MiB) ít nhất bằng 4 lần `max_body_bytes` cộng 1 MiB. `max_files` (mặc định 5) tính cả file đang ghi, từ 1 tới 1000.
+  - `redact_headers` và `redact_query` được cộng vào danh sách mặc định, không thay thế.
 - Trường lạ, trường trùng, hoặc nhiều tài liệu YAML trong một file: báo lỗi và dừng.
 - Mặc định chỉ nghe `127.0.0.1`. Trước mốc M4b chỉ cho phép địa chỉ loopback, địa chỉ khác thì từ chối khởi động. Từ M4b, nghe địa chỉ khác phải bật xác thực client, nếu không thì từ chối khởi động.
 - Sai cấu hình: báo đúng trường bị sai và dừng.
@@ -182,7 +193,47 @@ capture:
 - Hạn chế đã biết: `net/http` không giữ nguyên thứ tự và kiểu chữ hoa/thường của header.
 - Hạn chế đã biết: khi server gửi `Connection: close, X-Hop`, `net/http` xóa header `Connection` trước khi proxy đọc được, nên `X-Hop` vẫn tới client. Các hop-by-hop header chuẩn vẫn bị xóa.
 
-## 8. Các mốc và tiêu chí xong
+## 8. Ghi flow
+
+### File
+
+- Mỗi flow là một dòng JSON. File chỉ được tạo khi có `capture.file`, sau khi đã nghe được cổng. Không mở được thì dừng.
+- Quyền `0600` trên Linux và macOS; trên Windows ACL chỉ có user hiện tại, không kế thừa. Quyền được đặt ngay lúc tạo.
+- File có sẵn, kể cả file đã xoay, được kiểm tra trước khi ghi tiếp. Dừng và báo lỗi, không tự sửa, nếu user khác có quyền, file thuộc user khác, hoặc không phải file thường (gồm symlink). SYSTEM và Administrators trên Windows không bị tính.
+- File khóa `<file>.lock` ngăn hai proxy ghi cùng một file.
+- Dòng tiếp theo làm file vượt `max_file_bytes` thì xoay: `flows.jsonl` thành `flows.jsonl.1`, `.1` thành `.2`, file cũ nhất bị xóa. Tổng dung lượng không vượt `max_file_bytes` × `max_files`. File thừa do giảm `max_files` không bị tự xóa, chỉ cảnh báo.
+
+### Khi không ghi kịp hoặc ghi lỗi
+
+- Traffic không bao giờ phải chờ việc ghi. Flow đang chạy và đang chờ ghi giữ tối đa 64 MiB.
+- Vượt mức đó, đĩa lỗi hoặc đầy, hay không xoay được file: bỏ nguyên flow, không ghi dòng JSON dở dang. Sau lỗi đĩa, thử lại mỗi 30 giây.
+- Cảnh báo kèm số flow đã bỏ, gộp lại tối đa một lần mỗi 30 giây, và in tổng số khi tắt chương trình.
+
+### Nội dung
+
+- Giữ tối đa `max_body_bytes` đầu tiên của mỗi chiều, đúng như trên đường truyền, không giải nén. `size` là dung lượng thật, `truncated` cho biết bản ghi bị cắt. Dữ liệu chuyển đi luôn đầy đủ.
+- Văn bản UTF-8 ghi vào `body`, dữ liệu khác vào `body_base64`.
+- `state` là `done`, `interrupted` (kèm `interrupted_by`: `client`, `server` hoặc `proxy`), `failed` (không có response) hoặc `open`. Flow chưa xong sau 10 giây được ghi trước một dòng `open` không có body; dòng cuối cùng `id` thay thế nó.
+- Không ghi: header proxy đã xóa hoặc `net/http` tự thêm, thứ tự header, trailer, request bị proxy từ chối trước khi gửi.
+- Host khớp `passthrough` không bao giờ có trong file: tunnel không đi qua bộ ghi, và request HTTP thường hoặc đã giải mã không được ghi nếu host trong CONNECT, SNI, URL hoặc header `Host` khớp.
+- `capture.hosts` so với host trong CONNECT, SNI và URL. Host không khớp vẫn được giải mã và chuyển tiếp bình thường.
+
+### Che dữ liệu
+
+- Che trước khi flow rời bộ nhớ. Dữ liệu chuyển đi không đổi.
+- Luôn che `Authorization`, `Cookie`, `Set-Cookie`, `Proxy-Authorization`, cả hai chiều, không phân biệt hoa thường. Chỉ giữ loại xác thực (`Bearer`, `Basic`) và độ dài của giá trị.
+- Luôn che các tham số query `access_token`, `refresh_token`, `id_token`, `token`, `api_key`, `apikey`, `key`, `secret`, `client_secret`, `password`, `passwd`, `code`, `sig`, `signature`, `X-Amz-Signature`, `X-Amz-Credential`, `X-Amz-Security-Token`, `X-Goog-Signature`, không phân biệt hoa thường, sau khi giải mã phần trăm. Áp dụng cho URL của request và URL trong `Referer`, `Location`, `Content-Location`, kể cả phần sau `#`.
+- `user:pass@` trong các URL đó luôn bị che.
+- **Không che**: body, path, và các header hay tham số khác. README phải ghi rõ điều này và cách hạn chế: `capture.hosts`, `max_body_bytes: 0`, `passthrough`.
+
+### Lệnh xem
+
+- `proxy flows list [-file F] [-host MẪU] [-n 50]` liệt kê, có path nhưng không có query.
+- `proxy flows show [-file F] ID` in chi tiết với body đã giải nén (gzip, deflate, br, zstd). Tối đa 10 MiB sau giải nén, và báo khi bị cắt. Body nhị phân chỉ in loại và dung lượng.
+- `proxy flows show -body request|response [-out FILE] ID` xuất nguyên body đã giải nén, tối đa 100 MiB và báo khi bị cắt. Không xuất ra terminal.
+- Mọi ký tự điều khiển trong dữ liệu từ client và server được đổi thành dạng nhìn thấy được.
+
+## 9. Các mốc và tiêu chí xong
 
 Thứ tự làm: M1, M2, M3, M4, M5, M4b. Tới khi xong M4b, proxy chỉ được nghe địa chỉ loopback.
 
@@ -219,9 +270,12 @@ Thứ tự làm: M1, M2, M3, M4, M5, M4b. Tới khi xong M4b, proxy chỉ đư�
 - Actions có job chạy test trên macOS, chỉ chạy khi bấm tay (`workflow_dispatch`).
 
 **M5. Ghi flow ra file**
-- Thêm ghi file, che header nhạy cảm và giới hạn body theo `max_body_bytes` vào bộ ghi flow của M3.
-- File tải 1 GB đi qua mà RAM không tăng theo kích thước file.
-- Header nhạy cảm được che trong file ghi.
+- Làm theo mục 8.
+- Tải xuống và tải lên 1 GB qua HTTPS đã giải mã, có ghi flow, mà RAM không tăng theo kích thước file.
+- Test chứng minh chuỗi bí mật trong header và query nhạy cảm không có trong file, và server vẫn nhận đủ.
+- Test chứng minh nội dung của host `passthrough` không có trong file, kể cả khi đi bằng HTTP thường.
+- Test chứng minh request vẫn thành công khi đĩa lỗi, đầy hoặc treo, và số flow bị bỏ được báo đúng.
+- Test lệnh xem với body nén nhỏ bung ra rất lớn và với chuỗi ANSI escape.
 
 **M4b. Xác thực client** (làm sau M5)
 - Bổ sung trường cấu hình cho xác thực client (chốt khi lập kế hoạch mốc này).

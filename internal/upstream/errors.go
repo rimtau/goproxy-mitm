@@ -49,6 +49,22 @@ func (e codeError) Error() string { return string(e) }
 // ghi log lỗi của một request: lỗi của net/http có thể chứa header hay body.
 func Reason(err error) string { return safeReason(err) }
 
+// Describe mô tả err kèm chặng bị lỗi, an toàn để ghi log.
+func Describe(err error) string {
+	// http.Transport có thể bọc thêm lỗi; lấy đúng lỗi đã ghi rõ chặng. Lỗi khác có
+	// thể chứa dữ liệu server gửi, nên chỉ ghi loại lỗi.
+	if e, ok := errors.AsType[*DialError](err); ok {
+		return e.Error()
+	}
+	if e, ok := errors.AsType[*ProxyError](err); ok {
+		return e.Error()
+	}
+	if e, ok := errors.AsType[*TLSError](err); ok {
+		return e.Error()
+	}
+	return "server: " + safeReason(err)
+}
+
 // safeReason mô tả err mà không chép lại dữ liệu proxy đã gửi. Lỗi phân tích của
 // net/http chứa nguyên văn dữ liệu đó, và một proxy hỏng có thể gửi lại mật khẩu.
 func safeReason(err error) string {

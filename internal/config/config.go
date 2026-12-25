@@ -26,8 +26,18 @@ type Config struct {
 	Default   string
 	// Passthrough và InsecureHosts là các mẫu host trong mục tls.
 	Passthrough, InsecureHosts []string
+	// Capture là nil nếu không có capture.file.
+	Capture *Capture
 	// Warnings là các cảnh báo cần in khi khởi động.
 	Warnings []string
+}
+
+// Capture cấu hình việc ghi flow ra file.
+type Capture struct {
+	File                              string
+	Hosts, RedactHeaders, RedactQuery []string
+	MaxBody, MaxFile                  int64
+	MaxFiles                          int
 }
 
 // LookupEnv có cùng dạng với os.LookupEnv.
@@ -77,15 +87,78 @@ func (l *loader) root(n *yaml.Node) error {
 				"insecure_hosts": func(n *yaml.Node, path string) error { return eachItem(n, path, l.insecureHost) },
 			})
 		},
-		"capture": func(n *yaml.Node, path string) error {
-			l.cfg.Warnings = append(l.cfg.Warnings, "capture settings have no effect yet (planned for M5)")
-			return fields(n, path, map[string]func(*yaml.Node, string) error{
-				"file":           checkString,
-				"max_body_bytes": checkSize,
-				"redact_headers": checkStrings,
-			})
-		},
+		"capture": l.capture,
 	})
+}
+
+const (
+	defaultMaxBody  = 1 << 20
+	defaultMaxFile  = 100 << 20
+	defaultMaxFiles = 5
+	// maxMaxBody giữ cho hai body của một flow luôn vừa trong RAM dành cho việc ghi.
+	maxMaxBody  = 16 << 20
+	maxMaxFiles = 1000
+)
+
+func (l *loader) capture(n *yaml.Node, path string) error {
+	var file text
+	c := &Capture{}
+	maxBody, maxFile, maxFiles := size{value: defaultMaxBody}, size{value: defaultMaxFile}, size{value: defaultMaxFiles}
+	err := fields(n, path, map[string]func(*yaml.Node, string) error{
+		"file":           file.read,
+		"hosts":          readStrings(&c.Hosts, checkHost),
+		"max_body_bytes": maxBody.read,
+		"max_file_bytes": maxFile.read,
+		"max_files":      maxFiles.read,
+		"redact_headers": readStrings(&c.RedactHeaders, checkHeaderName),
+		"redact_query":   readStrings(&c.RedactQuery, func(string) error { return nil }),
+	})
+	if err != nil {
+		return err
+	}
+	if maxBody.value > maxMaxBody {
+		return errAt(maxBody.node, path+".max_body_bytes", "must be at most %d", maxMaxBody)
+	}
+	// Một flow có hai body, và mỗi byte có thể thành hai byte trong JSON.
+	if least := 4*maxBody.value + 1<<20; maxFile.value < least {
+		return errAt(maxFile.node, path+".max_file_bytes", "must be at least %d, so that one flow always fits", least)
+	}
+	if maxFiles.value < 1 || maxFiles.value > maxMaxFiles {
+		return errAt(maxFiles.node, path+".max_files", "must be between 1 and %d", maxMaxFiles)
+	}
+	if file.node == nil {
+		if len(n.Content) > 0 {
+			l.cfg.Warnings = append(l.cfg.Warnings, "capture settings have no effect without capture.file")
+		}
+		return nil
+	}
+	c.File = file.value
+	if !filepath.IsAbs(c.File) {
+		c.File = filepath.Join(l.dir, c.File)
+	}
+	// Đường dẫn tuyệt đối để dòng khởi động cho biết đúng file nằm ở đâu.
+	if c.File, err = filepath.Abs(c.File); err != nil {
+		return errAt(file.node, path+".file", "%v", err)
+	}
+	c.MaxBody, c.MaxFile, c.MaxFiles = maxBody.value, maxFile.value, int(maxFiles.value)
+	l.cfg.Capture = c
+	return nil
+}
+
+func checkHost(s string) error {
+	if s == "*" {
+		return nil
+	}
+	return upstream.CheckHostPattern(s)
+}
+
+func checkHeaderName(s string) error {
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c|0x20 < 'a' || c|0x20 > 'z') && !strings.ContainsRune("!#$%&'*+-.^_`|~", c) {
+			return errors.New("is not a valid header name")
+		}
+	}
+	return nil
 }
 
 func (l *loader) passthrough(n *yaml.Node, path string) error {
@@ -93,10 +166,8 @@ func (l *loader) passthrough(n *yaml.Node, path string) error {
 	if err != nil {
 		return err
 	}
-	if host != "*" {
-		if err := upstream.CheckHostPattern(host); err != nil {
-			return errAt(n, path, "%v", err)
-		}
+	if err := checkHost(host); err != nil {
+		return errAt(n, path, "%v", err)
 	}
 	l.cfg.Passthrough = append(l.cfg.Passthrough, host)
 	return nil
