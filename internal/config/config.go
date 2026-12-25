@@ -137,8 +137,13 @@ func (l *loader) upstream(name, path string, key, value *yaml.Node) error {
 		return errAt(key, path, "this name is reserved")
 	}
 	var rawURL, userEnv, passEnv, caFile text
+	reuse := true
 	err := fields(value, path, map[string]func(*yaml.Node, string) error{
 		"url": rawURL.read, "username_env": userEnv.read, "password_env": passEnv.read, "ca_file": caFile.read,
+		"reuse_connections": func(n *yaml.Node, path string) (err error) {
+			reuse, err = readBool(n, path)
+			return err
+		},
 	})
 	if err != nil {
 		return err
@@ -146,7 +151,7 @@ func (l *loader) upstream(name, path string, key, value *yaml.Node) error {
 	if rawURL.node == nil {
 		return errAt(key, path+".url", "is required")
 	}
-	p := upstream.Proxy{Name: name}
+	p := upstream.Proxy{Name: name, NoReuse: !reuse}
 	if p.Scheme, p.Addr, err = parseProxyURL(rawURL.value); err != nil {
 		return errAt(rawURL.node, path+".url", "%v", err)
 	}

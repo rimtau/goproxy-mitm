@@ -559,6 +559,58 @@ func TestPoolIsPerUpstream(t *testing.T) {
 	}
 }
 
+func TestReuseConnections(t *testing.T) {
+	const requests = 5
+	for _, scheme := range proxySchemes {
+		for _, noReuse := range []bool{false, true} {
+			name, want := scheme+"/true", 1
+			if noReuse {
+				name, want = scheme+"/false", requests
+			}
+			t.Run(name, func(t *testing.T) {
+				tg := newTarget(t)
+				px := (&fakeProxy{scheme: scheme, user: "alice", pass: "pw"}).start(t)
+				up := px.upstream("office")
+				up.NoReuse = noReuse
+				e := startVia(t, upstream.Options{}, nil, up)
+				// Client giữ một kết nối, nên số kết nối tới proxy chỉ phụ thuộc vào tùy chọn.
+				client, _ := e.client(t)
+				for range requests {
+					resp, err := client.Get("http://" + tg.named() + "/")
+					if err != nil {
+						t.Fatal(err)
+					}
+					body, err := io.ReadAll(resp.Body)
+					resp.Body.Close()
+					if err != nil || resp.StatusCode != 200 || string(body) != "hello" {
+						t.Fatalf("got %d %q, %v", resp.StatusCode, body, err)
+					}
+				}
+				if n := len(px.accepts.all()); n != want {
+					t.Errorf("proxy got %d connections for %d requests, want %d", n, requests, want)
+				}
+			})
+		}
+	}
+}
+
+func TestNoReuseClosesConnections(t *testing.T) {
+	for _, scheme := range proxySchemes {
+		t.Run(scheme, func(t *testing.T) {
+			tg := newTarget(t)
+			px := (&fakeProxy{scheme: scheme}).start(t)
+			up := px.upstream("office")
+			up.NoReuse = true
+			e := startVia(t, upstream.Options{}, nil, up)
+			checkNoLeak(t, func() {
+				if resp, _ := e.send(t, "http", tg.named()); resp.StatusCode != 200 {
+					t.Errorf("status = %d, want 200", resp.StatusCode)
+				}
+			})
+		})
+	}
+}
+
 func TestUpstreamCAIsScopedToOneUpstream(t *testing.T) {
 	tg := newTarget(t)
 	conf, pool := newTLS(t, "127.0.0.1")
