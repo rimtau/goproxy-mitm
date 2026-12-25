@@ -267,10 +267,10 @@ func (c existingConn) DialContext(context.Context, string, string) (net.Conn, er
 // Proxy-Authorization của client; Router đã xóa.
 func (p *proxied) RoundTrip(req *http.Request) (*http.Response, error) {
 	if p.transport.Proxy == nil {
-		return p.transport.RoundTrip(req) // SOCKS: phía sau tunnel là server đích
+		return roundTrip(p.transport, req) // SOCKS: phía sau tunnel là server đích
 	}
 	p.authorize(req.Header)
-	resp, err := p.transport.RoundTrip(req)
+	resp, err := roundTrip(p.transport, req)
 	if err != nil {
 		if pe, ok := errors.AsType[*ProxyError](err); ok {
 			return nil, pe

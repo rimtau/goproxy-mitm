@@ -24,7 +24,7 @@ func NewDirect(opts Options) *Direct {
 // Không đặt Proxy, nên biến môi trường HTTP_PROXY không có tác dụng.
 func newTransport(opts Options, dial dialFunc) *http.Transport {
 	return &http.Transport{
-		DialContext:           dial.stopWithRequest,
+		DialContext:           dial.forTransport,
 		DisableCompression:    true,
 		ResponseHeaderTimeout: orDefault(opts.ResponseHeaderTimeout, defaultResponseHeaderTimeout),
 		MaxIdleConns:          100,
@@ -41,16 +41,21 @@ func withRequestContext(ctx context.Context) context.Context {
 	return context.WithValue(ctx, requestKey{}, ctx)
 }
 
-// stopWithRequest dừng việc mở kết nối khi request bị hủy. http.Transport cố ý không
-// làm vậy, nên client ngắt trong lúc proxy treo sẽ để lại goroutine tới khi hết timeout.
-func (dial dialFunc) stopWithRequest(ctx context.Context, network, addr string) (net.Conn, error) {
+// forTransport là hàm dial cho http.Transport. Nó dừng việc mở kết nối khi request bị
+// hủy. http.Transport cố ý không làm vậy, nên client ngắt trong lúc proxy treo sẽ để lại
+// goroutine tới khi hết timeout.
+func (dial dialFunc) forTransport(ctx context.Context, network, addr string) (net.Conn, error) {
 	if request, ok := ctx.Value(requestKey{}).(context.Context); ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithCancel(ctx)
 		defer cancel()
 		defer context.AfterFunc(request, cancel)()
 	}
-	return dial(ctx, network, addr)
+	conn, err := dial(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	return &trackedConn{Conn: conn}, nil
 }
 
 // DialContext mở kết nối tới addr. Lỗi trả về luôn là *DialError.
@@ -64,8 +69,11 @@ func (d *Direct) DialContext(ctx context.Context, network, addr string) (net.Con
 
 // RoundTrip gửi một request HTTP tới server đích.
 func (d *Direct) RoundTrip(req *http.Request) (*http.Response, error) {
-	return d.transport.RoundTrip(req)
+	return roundTrip(d.transport, req)
 }
+
+// Reuses luôn là true: đường trực tiếp không có tùy chọn reuse_connections.
+func (d *Direct) Reuses(string) bool { return true }
 
 // Close đóng các kết nối đang rảnh.
 func (d *Direct) Close() { d.transport.CloseIdleConnections() }

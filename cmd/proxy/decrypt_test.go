@@ -92,6 +92,44 @@ func TestDecryptionIsOnWithoutConfig(t *testing.T) {
 	}
 }
 
+// Lần đầu chạy phải in cách cài CA cho cả ba hệ điều hành. Tên CA cần cho việc gỡ, nên
+// lần nào cũng in.
+func TestStartupExplainsCAInstall(t *testing.T) {
+	home := newHome(t)
+	out, err := runBriefly(t, "-listen", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Windows: certutil -user -addstore Root ca.pem",
+		"Debian/Ubuntu: sudo cp ca.pem /usr/local/share/ca-certificates/goproxy-mitm.crt && sudo update-ca-certificates",
+		"macOS: security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db ca.pem",
+		"README.md",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(caDir(t, home), "ca.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(raw)
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := runBriefly(t, "-listen", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range []string{out, again} {
+		if name := cert.Subject.CommonName; name == "" || !strings.Contains(o, name) {
+			t.Errorf("output lacks the CA name %q:\n%s", name, o)
+		}
+	}
+}
+
 func TestStartupCountsPassthroughHosts(t *testing.T) {
 	newHome(t)
 	path := writeConfig(t, "listen: 127.0.0.1:0\ndefault: direct\ntls:\n  passthrough: [a.example, \"*.b.example\"]\n")

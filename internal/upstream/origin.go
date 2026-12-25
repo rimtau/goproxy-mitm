@@ -21,7 +21,9 @@ type OriginConfig struct {
 	// RootCAs dùng để kiểm tra chứng chỉ. nil là CA của hệ thống.
 	RootCAs *x509.CertPool
 	// Insecure tắt kiểm tra chứng chỉ. Chỉ đặt cho host trong insecure_hosts.
-	Insecure         bool
+	Insecure bool
+	// NoReuse mở kết nối mới bằng Dial cho mỗi request.
+	NoReuse          bool
 	HandshakeTimeout time.Duration
 }
 
@@ -51,13 +53,14 @@ func NewOrigin(cfg OriginConfig) *Origin {
 		return tc, nil
 	})
 	t := newTransport(Options{}, dial)
-	t.DialTLSContext = dial.stopWithRequest
+	t.DialTLSContext = dial.forTransport
+	t.DisableKeepAlives = cfg.NoReuse
 	return &Origin{transport: t}
 }
 
 // RoundTrip gửi request. Mọi request đều tới cùng server, dù URL ghi host nào.
 func (o *Origin) RoundTrip(req *http.Request) (*http.Response, error) {
-	return o.transport.RoundTrip(withoutProxyAuth(req))
+	return roundTrip(o.transport, withoutProxyAuth(req))
 }
 
 // Close đóng các kết nối đang rảnh. Kết nối đang bận tự đóng khi request xong.

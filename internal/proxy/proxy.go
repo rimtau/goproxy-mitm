@@ -27,6 +27,8 @@ const (
 type Upstream interface {
 	http.RoundTripper
 	DialContext(ctx context.Context, network, addr string) (net.Conn, error)
+	// Reuses cho biết các request tới host có được dùng chung một kết nối ra ngoài không.
+	Reuses(host string) bool
 }
 
 // Config cấu hình Server. Giá trị 0 dùng mặc định.

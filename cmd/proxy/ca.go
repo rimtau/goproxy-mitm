@@ -57,16 +57,20 @@ func openCA() (authority *ca.Authority, notes []string, err error) {
 		return nil, nil, err
 	}
 	path := ca.CertPath(dir)
+	name := authority.Certificate().Subject.CommonName
 	if !created {
-		return authority, []string{"CA certificate: " + path}, nil
+		return authority, []string{fmt.Sprintf("CA certificate: %s (%s)", path, name)}, nil
 	}
 	return authority, []string{
 		"created a new CA for this machine: " + path,
+		"  name: " + name,
 		fmt.Sprintf("  SHA-256: %X", authority.Fingerprint()),
 		"  install it on each client you want to debug, for example:",
 		"    Windows: certutil -user -addstore Root ca.pem",
 		"    Debian/Ubuntu: sudo cp ca.pem /usr/local/share/ca-certificates/goproxy-mitm.crt && sudo update-ca-certificates",
+		"    macOS: security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db ca.pem",
 		"    curl only: curl --cacert ca.pem -x http://PROXY https://example.com",
 		"  copy the certificate with: proxy ca export -out ca.pem",
+		"  to remove it from a client later, see README.md",
 	}, nil
 }

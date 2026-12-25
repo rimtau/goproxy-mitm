@@ -53,7 +53,7 @@ Thêm thư viện khác phải hỏi trước.
 - Nếu đã có CA thì dùng lại, không ghi đè. Báo lỗi và dừng, không tự sửa, khi: thiếu một trong hai file, file hỏng, key không khớp chứng chỉ, chứng chỉ không phải CA, CA hết hạn, hoặc quyền file quá rộng.
 - Hai file được tạo trong thư mục tạm rồi đổi tên một lần, nên không bao giờ có CA tạo dở.
 - Lệnh `ca export` chỉ xuất chứng chỉ, không xuất private key và không mở file private key. `-out FILE` ghi ra file mới, không ghi đè file đã có. Chưa có CA thì báo lỗi.
-- Chương trình không tự cài CA vào hệ thống, chỉ in hướng dẫn.
+- Chương trình không tự cài CA vào hệ thống, chỉ in hướng dẫn cho Windows, Debian/Ubuntu và macOS, kèm tên CA để gỡ. README có cách gỡ CA trên cả ba.
 
 ### Chứng chỉ cho từng host
 
@@ -113,10 +113,11 @@ Thêm thư viện khác phải hỏi trước.
 - Upstream trả 407 thì client nhận 502 ghi rõ sai xác thực, không nhận 407.
 - Upstream `https://` có thể khai báo `ca_file`: các CA trong file được tin thêm bên cạnh CA của hệ thống, chỉ để xác thực đúng upstream đó. Không ảnh hưởng tới việc kiểm tra chứng chỉ của server đích hay upstream khác. `insecure_hosts` không áp dụng cho upstream.
 - Upstream treo thì hết timeout phải trả 502. Timeout: kết nối TCP 10 giây, TLS với proxy 10 giây, chờ proxy trả lời CONNECT hoặc SOCKS5 30 giây.
-- Connection pool tách riêng theo từng upstream.
+- Connection pool tách riêng theo từng upstream. Với HTTPS đã giải mã, kết nối ra ngoài chỉ được dùng lại trong cùng một kết nối của client; hai kết nối của client không bao giờ dùng chung, kể cả khi tới cùng host.
 - Mỗi upstream có tùy chọn `reuse_connections`, mặc định `true`. Khi `false`, mỗi request HTTP mở một kết nối mới tới upstream, dùng cho rotating proxy đổi IP theo kết nối.
-  - Tunnel CONNECT vốn luôn có kết nối riêng, nên trước M4 tùy chọn này không ảnh hưởng tới HTTPS: mọi request trong cùng một tunnel đi qua cùng một kết nối.
-  - Từ M4, từng request trong HTTPS đã giải mã cũng theo tùy chọn này. Tunnel `passthrough` thì không.
+  - Từng request trong HTTPS đã giải mã cũng theo tùy chọn này. Upstream được chọn theo host trong CONNECT. Kết nối mở sẵn lúc CONNECT dùng cho request đầu tiên.
+  - Tunnel không giải mã, kể cả `passthrough`, luôn dùng một kết nối cho cả tunnel.
+  - Khi `false`, server đích (hoặc upstream, với HTTP thường qua `http://` và `https://`) thấy thêm header `Connection: close`. Kết nối phía client vẫn được giữ mở.
 - Phân biệt rõ lỗi: không kết nối được proxy, sai xác thực (407), proxy không tới được đích, lỗi TLS của server.
 
 ## 6. Cấu hình
@@ -167,7 +168,10 @@ capture:
 
 - Stream body, không đọc hết vào RAM. Chỉ bản ghi bị cắt theo `max_body_bytes`, dữ liệu gửi đi luôn đầy đủ.
 - Không tự giải nén, không tự theo redirect.
-- Xóa hop-by-hop header theo RFC 9110.
+- Xóa hop-by-hop header theo RFC 9110. `Connection: close` từ server không được chuyển về client và không làm đóng kết nối phía client.
+- Gửi lại khi kết nối đứt, áp dụng cho cả HTTP thường và HTTPS đã giải mã:
+  - Chỉ GET và HEAD không có body được tự gửi lại, tối đa một lần, và chỉ khi kết nối dùng lại bị đứt trước khi có byte phản hồi nào. Lần gửi lại đi qua đúng upstream đó.
+  - Mọi method khác (POST, PUT, PATCH, DELETE...), dù không có body và dù có `Idempotency-Key`, không được gửi lại khi đã bắt đầu gửi. Client nhận 502 ghi rõ request không được gửi lại.
 - Có timeout cho kết nối, TLS handshake và header. Không đặt timeout tổng cho response, để SSE và tải file lớn vẫn chạy.
 - Client ngắt giữa chừng thì hủy request phía server.
 - Phát hiện request trỏ về chính proxy để tránh vòng lặp, trả 508:
@@ -208,7 +212,11 @@ Thứ tự làm: M1, M2, M3, M4, M5, M4b. Tới khi xong M4b, proxy chỉ đư�
 **M4. Ghép giải mã với upstream**
 - Mọi loại upstream ở M2 chạy đúng khi bật giải mã.
 - Test chứng minh `Proxy-Authorization` không tới server đích.
-- Test đếm số kết nối tới upstream của HTTPS đã giải mã, với `reuse_connections` là `true` và `false`.
+- Test đếm số kết nối tới upstream của HTTPS đã giải mã, với `reuse_connections` là `true` và `false`. Khi `false`, 3 request trên cùng một kết nối client tạo 3 kết nối tới upstream.
+- Test chứng minh kết nối không bị dùng chung giữa các host, client hay upstream khác nhau.
+- Test chứng minh request không bị gửi lặp khi kết nối dùng lại bị đứt, theo quy tắc ở mục 7.
+- README có cách chạy, cách cài và gỡ CA trên Windows, Debian/Ubuntu và macOS.
+- Actions có job chạy test trên macOS, chỉ chạy khi bấm tay (`workflow_dispatch`).
 
 **M5. Ghi flow ra file**
 - Thêm ghi file, che header nhạy cảm và giới hạn body theo `max_body_bytes` vào bộ ghi flow của M3.

@@ -129,6 +129,12 @@ func (r *Router) DialContext(ctx context.Context, network, addr string) (net.Con
 	return e.DialContext(ctx, network, addr)
 }
 
+// Reuses cho biết upstream dành cho host có dùng lại kết nối cho nhiều request không.
+func (r *Router) Reuses(host string) bool {
+	p, ok := r.egress[r.route(host)].(*proxied)
+	return !ok || !p.cfg.NoReuse
+}
+
 // RoundTrip gửi một request HTTP qua upstream phù hợp. Proxy-Authorization của
 // client luôn bị bỏ, kể cả trong trailer.
 func (r *Router) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -148,7 +154,7 @@ func (r *Router) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // withoutProxyAuth trả về bản sao của req, không có Proxy-Authorization của client.
 func withoutProxyAuth(req *http.Request) *http.Request {
-	out := req.WithContext(withRequestContext(req.Context())) // bản sao: không được sửa req
+	out := req.WithContext(req.Context()) // bản sao: không được sửa req
 	out.Header = req.Header.Clone()
 	if out.Header == nil {
 		out.Header = make(http.Header)
