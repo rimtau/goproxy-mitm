@@ -65,7 +65,7 @@ func (s *Server) intercept(client, server *readAhead, host, port string) (seen [
 	c.first.Store(server)
 	c.origin = upstream.NewOrigin(upstream.OriginConfig{
 		ServerName: name, RootCAs: s.decrypt.RootCAs, Insecure: insecure,
-		HandshakeTimeout: s.decrypt.HandshakeTimeout,
+		HandshakeTimeout: s.decrypt.HandshakeTimeout, NoReuse: !s.upstream.Reuses(host),
 		Dial: func(ctx context.Context) (net.Conn, error) {
 			if first := c.first.Swap(nil); first != nil {
 				// Lần đọc trước đã xong nghĩa là server đã đóng kết nối, vì
