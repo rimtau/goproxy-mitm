@@ -161,6 +161,7 @@ const (
 	modeHangReply  = "im lặng khi chờ trả lời"
 	modeReject     = "báo không tới được đích"
 	modeEchoStatus = "trả rác có mật khẩu"
+	modeDenyAuth   = "không nhận mật khẩu nữa"
 )
 
 type proxyRequest struct {
@@ -175,7 +176,10 @@ type fakeProxy struct {
 	scheme     string
 	user, pass string // rỗng nếu không đòi xác thực
 	mode       string
-	early      string // gửi liền sau phản hồi thành công
+	// Nếu lateMode được đặt, các kết nối sau goodConns kết nối đầu dùng lateMode.
+	lateMode  string
+	goodConns int
+	early     string // gửi liền sau phản hồi thành công
 
 	addr     string
 	tls      *tls.Config
@@ -202,16 +206,20 @@ func (p *fakeProxy) start(t *testing.T) *fakeProxy {
 	p.ln, p.addr = ln, ln.Addr().String()
 	t.Cleanup(p.kill)
 	go func() {
-		for {
+		for n := 0; ; n++ {
 			c, err := ln.Accept()
 			if err != nil {
 				return
+			}
+			mode := p.mode
+			if p.lateMode != "" && n >= p.goodConns {
+				mode = p.lateMode
 			}
 			p.accepts.add(c.RemoteAddr().String())
 			p.mu.Lock()
 			p.conns = append(p.conns, c)
 			p.mu.Unlock()
-			go p.serve(c)
+			go p.serve(c, mode)
 		}
 	}()
 	return p
@@ -234,9 +242,9 @@ func (p *fakeProxy) upstream(name string) upstream.Proxy {
 	}
 }
 
-func (p *fakeProxy) serve(c net.Conn) {
+func (p *fakeProxy) serve(c net.Conn, mode string) {
 	defer c.Close()
-	switch p.mode {
+	switch mode {
 	case modeClose:
 		return
 	case modeHang:
@@ -250,14 +258,14 @@ func (p *fakeProxy) serve(c net.Conn) {
 		}
 		c = tc
 	}
-	if p.mode == modeHangReply {
+	if mode == modeHangReply {
 		io.Copy(&p.ignored, c)
 		return
 	}
 	if strings.HasPrefix(p.scheme, "socks") {
-		p.serveSOCKS(c)
+		p.serveSOCKS(c, mode)
 	} else {
-		p.serveHTTP(c)
+		p.serveHTTP(c, mode)
 	}
 }
 
@@ -265,7 +273,7 @@ func basicAuth(user, pass string) string {
 	return "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+pass))
 }
 
-func (p *fakeProxy) serveHTTP(c net.Conn) {
+func (p *fakeProxy) serveHTTP(c net.Conn, mode string) {
 	br := bufio.NewReader(c)
 	for {
 		req, err := http.ReadRequest(br)
@@ -275,17 +283,17 @@ func (p *fakeProxy) serveHTTP(c net.Conn) {
 		auth := req.Header.Values("Proxy-Authorization")
 		p.requests.add(proxyRequest{method: req.Method, uri: req.RequestURI, auth: auth})
 		echo := strings.Join(auth, ",") + p.pass
-		if p.mode == modeEchoStatus {
+		if mode == modeEchoStatus {
 			// Không có dấu cách thì net/http chép nguyên dòng này vào thông báo lỗi.
 			io.WriteString(c, strings.ReplaceAll(echo, " ", "_")+"\r\n\r\n")
 			return
 		}
-		if p.user != "" && !slices.Equal(auth, []string{basicAuth(p.user, p.pass)}) {
+		if mode == modeDenyAuth || p.user != "" && !slices.Equal(auth, []string{basicAuth(p.user, p.pass)}) {
 			io.WriteString(c, "HTTP/1.1 407 "+echo+"\r\nProxy-Authenticate: Basic realm=\"x\"\r\nContent-Length: "+
 				strconv.Itoa(len(echo))+"\r\n\r\n"+echo)
 			return
 		}
-		if p.mode == modeReject {
+		if mode == modeReject {
 			io.WriteString(c, "HTTP/1.1 503 "+echo+"\r\nContent-Length: 0\r\n\r\n")
 			return
 		}
@@ -310,7 +318,7 @@ func (p *fakeProxy) serveHTTP(c net.Conn) {
 	}
 }
 
-func (p *fakeProxy) serveSOCKS(c net.Conn) {
+func (p *fakeProxy) serveSOCKS(c net.Conn, mode string) {
 	br := bufio.NewReader(c)
 	read := func(n int) []byte {
 		b := make([]byte, n)
@@ -332,7 +340,7 @@ func (p *fakeProxy) serveSOCKS(c net.Conn) {
 		user := string(read(int(read(2)[1])))
 		pass := string(read(int(read(1)[0])))
 		r.auth = []string{user + ":" + pass}
-		if user != p.user || pass != p.pass {
+		if mode == modeDenyAuth || user != p.user || pass != p.pass {
 			p.requests.add(r)
 			c.Write([]byte{1, 1})
 			return
@@ -350,7 +358,7 @@ func (p *fakeProxy) serveSOCKS(c net.Conn) {
 	}
 	port := strconv.Itoa(int(binary.BigEndian.Uint16(read(2))))
 	p.requests.add(r)
-	if p.mode == modeReject {
+	if mode == modeReject {
 		c.Write([]byte{5, 4, 0, 1, 0, 0, 0, 0, 0, 0})
 		return
 	}
