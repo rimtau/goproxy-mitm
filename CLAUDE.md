@@ -9,6 +9,7 @@ Yêu cầu đầy đủ nằm trong `SPEC.md`. Đọc phần liên quan trước
 - Test: `go test -race ./...`
 - Một test: `go test -race -run TestName ./internal/upstream`
 - Kiểm tra: `go vet ./...` và `gofmt -l .` (phải không in ra gì)
+- Thử cài đặt (xóa goproxy trên máy, chỉ chạy trên máy dùng một lần): `scripts/build-release.sh dist && sudo GOPROXY_TEST_THIS_MACHINE=1 python3 test/install/test_install.py dist`
 
 ## Cấu trúc
 
@@ -20,6 +21,7 @@ Yêu cầu đầy đủ nằm trong `SPEC.md`. Đọc phần liên quan trước
 - `internal/capture`: ghi flow, che dữ liệu nhạy cảm, xoay file
 - `internal/flowview`: đọc, giải nén và in flow cho lệnh `flows`
 - `internal/private`: tạo, kiểm tra và khóa file chỉ user hiện tại đọc được
+- `install.sh`, `uninstall.sh`: cài, cập nhật và gỡ trên Ubuntu
 
 ## Cách làm việc
 
