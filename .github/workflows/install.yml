@@ -1,0 +1,29 @@
+name: Install
+
+# Cài mới, cập nhật và gỡ thật trên máy Ubuntu, bằng đúng các file sẽ có trong Release.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  ubuntu:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: shellcheck install.sh uninstall.sh scripts/*.sh
+      - run: scripts/build-release.sh dist
+      - run: sudo GOPROXY_TEST_THIS_MACHINE=1 python3 test/install/test_install.py dist
