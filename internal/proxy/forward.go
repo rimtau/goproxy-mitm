@@ -22,6 +22,10 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, rt http.RoundTr
 		ErrorLog:      log.New(io.Discard, "", 0), // có thể chép lại dữ liệu server gửi; xem reportBody
 		ErrorHandler:  s.upstreamError,
 		ModifyResponse: func(resp *http.Response) error {
+			// Mặc định net/http đọc bỏ rồi đóng body của request ngay khi response bắt đầu
+			// được gửi. Transport có thể còn đang đọc body đó, và khi đọc lỗi nó cắt luôn
+			// kết nối tới server, làm response bị đứt.
+			http.NewResponseController(w).EnableFullDuplex()
 			// Giá trị nil ngăn net/http tự thêm header mà server không gửi.
 			for _, h := range []string{"Date", "Content-Type"} {
 				if _, ok := resp.Header[h]; !ok {
