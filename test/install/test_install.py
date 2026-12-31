@@ -44,7 +44,7 @@ CA = VAR / ".config/goproxy-mitm/ca"
 FLOWS = VAR / "flows.jsonl"
 USER = "khach-hang"
 # Đủ các ký tự mà shell và systemd hiểu theo nghĩa riêng.
-PASSWORD = r""" p$HOME`id`"q'\n%s%%h#;&\ é=* """
+PASSWORD = r""" p$HOME`id`"q'\\n%s\\\"%%h#;&\ é=* """
 ARCH = {"x86_64": "amd64", "aarch64": "arm64"}[os.uname().machine]
 ASSET = "goproxy-mitm-linux-" + ARCH
 
