@@ -21,6 +21,77 @@ curl --cacert ca.pem -x http://127.0.0.1:8080 https://example.com
 
 `ca export` chỉ có CA để xuất sau khi proxy đã chạy ít nhất một lần.
 
+## Cài nhanh trên Ubuntu
+
+Cài bản mới nhất từ [Releases](https://github.com/rimtau/goproxy-mitm/releases) và chạy proxy như một dịch vụ systemd. Dùng được trên máy amd64 và arm64, đã thử với Ubuntu 22.04 và 24.04.
+
+```
+curl -fsSLO https://raw.githubusercontent.com/rimtau/goproxy-mitm/main/install.sh
+sudo bash install.sh
+```
+
+Script hỏi ba thứ:
+
+- **Upstream**: địa chỉ và cổng, như `http://proxy.example:3128`. Dùng được `http://`, `https://`, `socks5://` và `socks5h://`. Gõ `direct` nếu không dùng upstream; khi đó các trang web thấy IP của máy này.
+- **User**: để trống nếu upstream không cần đăng nhập.
+- **Mật khẩu**: không hiện ra khi gõ hay dán.
+
+Trước khi cài, script so SHA-256 của file tải về với `SHA256SUMS` trong cùng bản Release. Cài lỗi giữa chừng thì máy được đưa về như trước.
+
+Thử proxy:
+
+```
+sudo -u goproxy -H goproxy-mitm ca export > ca.pem
+curl --cacert ca.pem -x http://127.0.0.1:8080 https://example.com
+```
+
+Script không cài CA vào máy; xem [Cài CA](#cài-ca). Proxy chỉ nghe trên chính máy đó. Nếu Ubuntu là VPS, mở một đường hầm SSH từ máy của bạn rồi dùng `127.0.0.1:8080` ở máy bạn:
+
+```
+ssh -N -L 8080:127.0.0.1:8080 USER@VPS
+```
+
+### Các file
+
+| Nội dung | Vị trí |
+| --- | --- |
+| Cấu hình | `/etc/goproxy/proxy.yaml` |
+| User và mật khẩu của upstream | `/etc/goproxy/goproxy.env`, chỉ root đọc được |
+| CA | `/var/lib/goproxy/.config/goproxy-mitm/ca` |
+| Flow, nếu bạn bật `capture` | `/var/lib/goproxy/flows.jsonl` |
+| Chương trình | `/usr/local/bin/goproxy-mitm` |
+
+Dịch vụ chạy bằng user hệ thống `goproxy` và chỉ ghi được vào `/var/lib/goproxy`. Sau khi sửa cấu hình:
+
+```
+sudo systemctl restart goproxy
+journalctl -u goproxy -n 20
+```
+
+Xem flow:
+
+```
+sudo -u goproxy goproxy-mitm flows list -file /var/lib/goproxy/flows.jsonl
+```
+
+### Cập nhật
+
+Tải lại `install.sh` rồi chạy như lúc cài. Script không hỏi lại, chỉ thay chương trình và khởi động lại dịch vụ. Cấu hình, mật khẩu và CA được giữ nguyên. Nếu bản mới không chạy được, script quay lại bản cũ.
+
+Với bản đã cài thủ công:
+
+- **Đã có dịch vụ systemd** chạy goproxy-mitm: script chỉ thay file chạy mà dịch vụ đó đang dùng, không sửa file dịch vụ. File mật khẩu khai báo trong `EnvironmentFile` được đặt lại quyền để chỉ root đọc được.
+- **Chỉ có file trong `/etc/goproxy` và `/var/lib/goproxy`**: script dùng tiếp cấu hình, file `.env` và CA ở đó, rồi tạo dịch vụ `goproxy`. Script chỉ hỏi user hay mật khẩu nào mà cấu hình cần nhưng chưa có.
+
+### Gỡ
+
+```
+curl -fsSLO https://raw.githubusercontent.com/rimtau/goproxy-mitm/main/uninstall.sh
+sudo bash uninstall.sh
+```
+
+Script hỏi riêng trước khi xóa CA, flow, và cấu hình cùng mật khẩu. Bấm Enter là giữ lại, và lần cài sau sẽ dùng tiếp. CA đã cài trên các client phải được gỡ riêng, xem [Gỡ CA](#gỡ-ca).
+
 ## Bắt đầu nhanh trên macOS
 
 Làm lần lượt từ trên xuống, trong cùng một cửa sổ Terminal trừ khi có ghi khác. Chạy từng khối lệnh một.
@@ -373,7 +444,7 @@ Không bao giờ chép `ca-key.pem` sang máy khác. Ai có file này đều có
    | Hệ điều hành | Thư mục |
    | --- | --- |
    | Windows | `%LocalAppData%\goproxy-mitm\ca` |
-   | Linux | `~/.config/goproxy-mitm/ca`, hoặc trong `$XDG_CONFIG_HOME` nếu có đặt |
+   | Linux | `~/.config/goproxy-mitm/ca`, hoặc trong `$XDG_CONFIG_HOME` nếu có đặt. Nếu cài bằng `install.sh` thì dùng `uninstall.sh` |
    | macOS | `~/Library/Application Support/goproxy-mitm/ca` |
 
 Lần chạy sau, proxy sẽ tạo CA mới và phải cài lại từ đầu.
