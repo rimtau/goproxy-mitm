@@ -136,7 +136,7 @@ func (r *Router) Reuses(host string) bool {
 }
 
 // RoundTrip gửi một request HTTP qua upstream phù hợp. Proxy-Authorization của
-// client luôn bị bỏ, kể cả trong trailer.
+// client luôn bị bỏ, kể cả tên đã khai báo trong trailer.
 func (r *Router) RoundTrip(req *http.Request) (*http.Response, error) {
 	host, port := req.URL.Hostname(), req.URL.Port()
 	if port == "" {
@@ -152,7 +152,8 @@ func (r *Router) RoundTrip(req *http.Request) (*http.Response, error) {
 	return e.RoundTrip(withoutProxyAuth(req))
 }
 
-// withoutProxyAuth trả về bản sao của req, không có Proxy-Authorization của client.
+// withoutProxyAuth trả về bản sao của req, không có Proxy-Authorization của client. Trailer
+// chỉ xuất hiện sau khi đọc hết body thì package proxy phải lọc.
 func withoutProxyAuth(req *http.Request) *http.Request {
 	out := req.WithContext(req.Context()) // bản sao: không được sửa req
 	out.Header = req.Header.Clone()

@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httputil"
+	"slices"
 	"strings"
 
 	"github.com/rimtau/goproxy-mitm/internal/upstream"
@@ -70,6 +71,56 @@ func restoreRequest(pr *httputil.ProxyRequest) {
 	// v0.1 chưa hỗ trợ WebSocket, nên không chuyển yêu cầu nâng cấp giao thức.
 	pr.Out.Header.Del("Connection")
 	pr.Out.Header.Del("Upgrade")
+	forwardTrailer(pr)
+}
+
+// droppedTrailers không được đi tiếp trong trailer: chúng chỉ có nghĩa với một chặng,
+// hoặc điều khiển độ dài body. Proxy-Authorization là bí mật giữa client và proxy.
+var droppedTrailers = []string{
+	"Connection", "Content-Length", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization",
+	"Proxy-Connection", "Te", "Trailer", "Transfer-Encoding", "Upgrade",
+}
+
+// forwardTrailer chuyển trailer của request. net/http chỉ biết giá trị, và các trailer client
+// không khai báo trước, khi đã đọc hết body; bản sao mà ReverseProxy tạo từ đầu không có chúng.
+func forwardTrailer(pr *httputil.ProxyRequest) {
+	if pr.In.ContentLength >= 0 || pr.Out.Body == nil {
+		return // chỉ body dạng chunked mới có trailer
+	}
+	// Map không nil thì Transport gửi những gì có trong đó sau body, kể cả tên chưa khai báo.
+	out := make(http.Header)
+	for name := range pr.In.Trailer {
+		if keepTrailer(pr.In.Header, name) {
+			out[name] = nil // Transport khai báo tên này trong header Trailer
+		}
+	}
+	pr.Out.Trailer = out
+	pr.Out.Body = &trailerBody{pr.Out.Body, func() {
+		for name, v := range pr.In.Trailer {
+			if keepTrailer(pr.In.Header, name) {
+				out[name] = v
+			}
+		}
+	}}
+}
+
+func keepTrailer(h http.Header, name string) bool {
+	return !slices.Contains(droppedTrailers, http.CanonicalHeaderKey(name)) && !namedInConnection(h, name)
+}
+
+// trailerBody gọi atEOF trước khi báo EOF. Transport chỉ đọc trailer sau khi thấy EOF, trong
+// cùng goroutine đang đọc body.
+type trailerBody struct {
+	io.ReadCloser
+	atEOF func()
+}
+
+func (b *trailerBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err == io.EOF {
+		b.atEOF()
+	}
+	return n, err
 }
 
 // namedInConnection cho biết header Connection có khai báo name là hop-by-hop không.
