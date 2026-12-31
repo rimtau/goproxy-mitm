@@ -56,6 +56,9 @@ func newH2Breaker(t *testing.T, cert tls.Certificate, cut string, always bool, l
 				continue
 			}
 			if f.stream != marked {
+				if cut == cutBefore {
+					p.awaitAck()
+				}
 				p.headers(f.stream, true, ":status", "200")
 				used, last = true, f.stream
 				if cut == cutBefore {

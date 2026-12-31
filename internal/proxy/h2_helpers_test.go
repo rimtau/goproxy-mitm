@@ -67,6 +67,7 @@ type h2peer struct {
 
 	settings map[uint16]uint32 // đầu kia đã gửi
 	streams  map[uint32]*h2reply
+	acked    bool // đã nhận SETTINGS ACK
 }
 
 func newH2Peer(c net.Conn) *h2peer {
@@ -163,6 +164,8 @@ func (p *h2peer) next() (frame, error) {
 					p.settings[binary.BigEndian.Uint16(b)] = binary.BigEndian.Uint32(b[2:])
 				}
 				p.send(frameSettings, flagAck, 0, nil)
+			} else {
+				p.acked = true
 			}
 			continue
 		case framePing:
@@ -357,6 +360,18 @@ func newProtoOrigin(t *testing.T, cert tls.Certificate, proto string, limits *ht
 	}}, "", "")
 	t.Cleanup(func() { srv.Close() })
 	return o
+}
+
+// awaitAck đợi SETTINGS ACK. Đóng TCP khi còn dữ liệu chưa đọc thì đầu kia nhận RST, và
+// Windows bỏ luôn response vừa tới mà chương trình chưa kịp đọc.
+func (p *h2peer) awaitAck() {
+	for !p.acked {
+		f, err := p.raw()
+		if err != nil {
+			return
+		}
+		p.acked = f.kind == frameSettings && f.flags&flagAck != 0
+	}
 }
 
 // h2Origin là server HTTP/2 viết tay. serve chạy cho từng kết nối, sau khi hai bên đã chào nhau.
