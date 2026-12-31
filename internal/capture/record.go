@@ -46,7 +46,7 @@ func newRecord(f *Flow) Record {
 	r := Record{
 		Version: recordVersion, ID: f.ID, State: f.State, InterruptedBy: f.InterruptedBy,
 		Start: f.Start.UTC(), DurationMS: f.End.Sub(f.Start).Milliseconds(),
-		Method: f.Method, Host: f.Target, URL: f.URL,
+		Method: f.Method, Host: f.Target, URL: f.URL, ClientProto: f.ClientProto, ServerProto: f.ServerProto,
 		Request: newMessage(f.RequestHeader, f.RequestBody, f.RequestSize, f.RequestComplete),
 	}
 	// net/http tách Host khỏi các header khác.

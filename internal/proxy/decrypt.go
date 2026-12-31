@@ -20,7 +20,7 @@ import (
 // intercept giải mã kết nối TLS mà client vừa mở. server là kết nối đã mở sẵn tới đích.
 //
 // tunnelIt cho biết kết nối phải được tunnel nguyên vẹn; khi đó seen là các byte đã đọc
-// từ client. handedOff cho biết kết nối đã được giao cho s.inner và không được đóng ở đây.
+// từ client. handedOff cho biết kết nối đã được giao cho innerServer và không được đóng ở đây.
 func (s *Server) intercept(client, server *readAhead, host, port string) (seen []byte, tunnelIt, handedOff bool) {
 	client.SetReadDeadline(time.Now().Add(s.decrypt.HandshakeTimeout))
 	hello, seen, err := readClientHello(client)
@@ -46,14 +46,15 @@ func (s *Server) intercept(client, server *readAhead, host, port string) (seen [
 		s.log.Error("cannot decrypt", "host", name, "err", err)
 		return nil, false, false
 	}
+	http1Only := s.decrypt.http1Only(host, name)
 	tc := tls.Server(newReadAhead(client, seen), &tls.Config{
 		Certificates: []tls.Certificate{*leaf},
-		NextProtos:   []string{"http/1.1"},
+		NextProtos:   clientProtocols(http1Only),
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), s.decrypt.HandshakeTimeout)
 	defer cancel()
 	if err := tc.HandshakeContext(ctx); err != nil {
-		s.logHandshakeFailure(name, hello, err)
+		s.logHandshakeFailure(name, hello, http1Only, err)
 		return nil, false, false
 	}
 
@@ -61,11 +62,12 @@ func (s *Server) intercept(client, server *readAhead, host, port string) (seen [
 	if insecure {
 		s.log.Warn("server certificate is not checked (tls.insecure_hosts)", "host", name)
 	}
-	c := &decryptedConn{Conn: tc, server: s, connectHost: host, name: name, urlHost: urlHost(name, port)}
+	c := &decryptedConn{Conn: tc, server: s, connectHost: host, name: name, port: port, urlHost: urlHost(name, port)}
 	c.first.Store(server)
+	reuses := s.upstream.Reuses(host)
 	c.origin = upstream.NewOrigin(upstream.OriginConfig{
-		ServerName: name, RootCAs: s.decrypt.RootCAs, Insecure: insecure,
-		HandshakeTimeout: s.decrypt.HandshakeTimeout, NoReuse: !s.upstream.Reuses(host),
+		ServerName: name, RootCAs: s.decrypt.RootCAs, Insecure: insecure, HTTP1Only: http1Only,
+		HandshakeTimeout: s.decrypt.HandshakeTimeout, NoReuse: !reuses,
 		Dial: func(ctx context.Context) (net.Conn, error) {
 			if first := c.first.Swap(nil); first != nil {
 				// Lần đọc trước đã xong nghĩa là server đã đóng kết nối, vì
@@ -79,7 +81,10 @@ func (s *Server) intercept(client, server *readAhead, host, port string) (seen [
 		},
 	})
 	c.transport = s.record(c.origin)
-	return nil, false, s.decrypted.put(c)
+	if reuses {
+		return nil, false, s.inner.conns.put(c)
+	}
+	return nil, false, s.innerNoReuse.conns.put(c)
 }
 
 // urlHost là phần host trong URL https, không có cổng mặc định.
@@ -138,11 +143,14 @@ const (
 	silentHint   = "the app may use certificate pinning; if it does not work, add the host to tls.passthrough"
 )
 
-func (s *Server) logHandshakeFailure(name string, hello *clientHello, err error) {
+func (s *Server) logHandshakeFailure(name string, hello *clientHello, http1Only bool, err error) {
 	switch {
 	case errors.Is(err, net.ErrClosed): // proxy đang tắt
-	case len(hello.protocols) > 0 && !slices.Contains(hello.protocols, "http/1.1"):
-		s.log.Warn("client does not offer HTTP/1.1, so it cannot be decrypted", "host", name,
+	case http1Only && slices.Contains(hello.protocols, "h2") && !slices.Contains(hello.protocols, "http/1.1"):
+		s.log.Warn("client does not offer HTTP/1.1, and tls.http1_only turns off HTTP/2 for this host", "host", name,
+			"hint", "remove the host from tls.http1_only, or add it to tls.passthrough")
+	case len(hello.protocols) > 0 && !slices.ContainsFunc(hello.protocols, func(p string) bool { return p == "h2" || p == "http/1.1" }):
+		s.log.Warn("client offers neither HTTP/2 nor HTTP/1.1, so it cannot be decrypted", "host", name,
 			"hint", "add the host to tls.passthrough")
 	case isRejection(err):
 		s.log.Warn("client rejected the proxy's certificate", "host", name, "err", "client: "+err.Error(), "hint", rejectedHint)
@@ -179,18 +187,22 @@ func isRejection(err error) bool {
 	return oe.Op == "read" || oe.Op == "write"
 }
 
-// decryptedConn là kết nối của client sau khi giải mã, được phục vụ bởi Server.inner.
+// decryptedConn là kết nối của client sau khi giải mã, được phục vụ bởi một innerServer.
 type decryptedConn struct {
 	*tls.Conn
-	server        *Server
-	connectHost   string // host trong CONNECT
-	name, urlHost string
-	origin        *upstream.Origin
-	transport     http.RoundTripper
-	first         atomic.Pointer[readAhead] // kết nối mở sẵn, chưa dùng
+	server      *Server
+	connectHost string // host trong CONNECT
+	name, port  string // tên trong SNI hoặc CONNECT, và cổng trong CONNECT
+	urlHost     string
+	origin      *upstream.Origin
+	transport   http.RoundTripper
+	first       atomic.Pointer[readAhead] // kết nối mở sẵn, chưa dùng
 
-	gotData, clientClosed atomic.Bool
-	closeOnce             sync.Once
+	// requested cho biết đã có request. Với HTTP/2, gotData là chưa đủ, vì client gửi lời
+	// chào ngay sau khi bắt tay.
+	gotData, requested, clientClosed atomic.Bool
+	cancels                          cancelLimit
+	closeOnce                        sync.Once
 }
 
 type decryptedKey struct{}
@@ -212,7 +224,8 @@ func (c *decryptedConn) Close() error {
 			first.Close()
 		}
 		c.origin.Close()
-		if c.clientClosed.Load() && !c.gotData.Load() && c.server.silent.add(c.name) {
+		silent := !c.gotData.Load() || c.ConnectionState().NegotiatedProtocol == "h2" && !c.requested.Load()
+		if c.clientClosed.Load() && silent && c.server.silent.add(c.name) {
 			c.server.log.Warn("client keeps closing the connection without sending a request", "host", c.name, "hint", silentHint)
 		}
 	})
@@ -222,7 +235,11 @@ func (c *decryptedConn) Close() error {
 // handleDecrypted phục vụ một request bên trong kết nối đã giải mã.
 func (s *Server) handleDecrypted(w *summaryWriter, r *http.Request) {
 	c := r.Context().Value(decryptedKey{}).(*decryptedConn)
+	c.requested.Store(true)
 	s.silent.works(c.name)
+	if r.ProtoMajor == 2 {
+		defer s.countCancel(r, c)
+	}
 	// Request luôn tới server của kết nối này, dù client ghi URL nào.
 	r.URL.Scheme, r.URL.Host = "https", c.urlHost
 	switch {
@@ -232,6 +249,7 @@ func (s *Server) handleDecrypted(w *summaryWriter, r *http.Request) {
 		s.log.Warn("WebSocket does not work on decrypted hosts", "method", r.Method, "host", c.name,
 			"status", http.StatusNotImplemented, "hint", "add the host to tls.passthrough")
 		http.Error(w, "proxy: WebSocket does not work on decrypted hosts; add "+c.name+" to tls.passthrough", http.StatusNotImplemented)
+	case r.ProtoMajor == 2 && !s.checkHTTP2(w, r, c): // đã trả lời
 	default:
 		s.forward(w, r, s.pickTransport(c.origin, c.transport, r, c.connectHost, c.name))
 	}

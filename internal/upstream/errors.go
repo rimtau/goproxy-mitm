@@ -77,6 +77,9 @@ func safeReason(err error) string {
 	if e, ok := errors.AsType[codeError](err); ok {
 		return e.Error()
 	}
+	if _, ok := errors.AsType[streamError](err); ok {
+		return "the server reset the HTTP/2 stream"
+	}
 	if e, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
 		return e.Error()
 	}

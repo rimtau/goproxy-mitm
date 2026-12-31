@@ -5,9 +5,11 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -69,7 +71,7 @@ type Decrypt struct {
 	HandshakeTimeout time.Duration
 }
 
-// Server là proxy HTTP/1.1.
+// Server là proxy HTTP. HTTP/2 chỉ dùng cho host được giải mã.
 type Server struct {
 	upstream  Upstream
 	log       *slog.Logger
@@ -81,15 +83,15 @@ type Server struct {
 	never     upstream.HostList // không bao giờ ghi
 	only      upstream.HostList // rỗng là ghi mọi host
 
-	decrypt   *Decrypt // nil nếu không giải mã
-	decrypted connQueue
-	inner     *http.Server // phục vụ các kết nối đã giải mã
-	silent    silentCloses
+	decrypt *Decrypt // nil nếu không giải mã
+	// inner và innerNoReuse phục vụ các kết nối đã giải mã, tùy theo reuse_connections.
+	inner, innerNoReuse *innerServer
+	silent              silentCloses
 
 	mu      sync.Mutex
 	closing bool
 	tunnels map[*tunnel]struct{}
-	wg      sync.WaitGroup // các tunnel đang chạy và inner
+	wg      sync.WaitGroup // các tunnel đang chạy và các innerServer
 }
 
 // New tạo Server từ cfg.
@@ -102,7 +104,6 @@ func New(cfg Config) *Server {
 		recorder:  cfg.Recorder,
 		never:     cfg.NeverRecord,
 		only:      cfg.OnlyRecord,
-		decrypted: newConnQueue(),
 		tunnels:   make(map[*tunnel]struct{}),
 	}
 	s.transport = s.record(cfg.Upstream)
@@ -136,10 +137,8 @@ func New(cfg Config) *Server {
 		}
 	}
 	s.http = server(s.summarize(s.handle))
-	s.inner = server(s.summarize(s.handleDecrypted))
-	s.inner.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
-		return context.WithValue(ctx, decryptedKey{}, c)
-	}
+	s.inner = newInner(server(s.summarize(s.handleDecrypted)), s.log, maxStreams)
+	s.innerNoReuse = newInner(server(s.summarize(s.handleDecrypted)), s.log, maxStreamsNoReuse)
 	return s
 }
 
@@ -154,11 +153,14 @@ func (s *Server) record(rt http.RoundTripper) http.RoundTripper {
 func (s *Server) Serve(ln net.Listener) error {
 	s.mu.Lock()
 	if !s.closing {
-		s.wg.Go(func() { s.inner.Serve(s.decrypted) }) // dừng khi inner đóng
+		for _, in := range []*innerServer{s.inner, s.innerNoReuse} {
+			s.wg.Go(func() { in.Serve(in.conns) }) // dừng khi in đóng
+		}
 	}
 	s.mu.Unlock()
 	if err := s.http.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
 		s.inner.Close()
+		s.innerNoReuse.Close()
 		return err
 	}
 	return nil
@@ -175,7 +177,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.mu.Unlock()
 
 	var err error
-	for _, srv := range []*http.Server{s.http, s.inner} {
+	for _, srv := range []*http.Server{s.http, s.inner.Server, s.innerNoReuse.Server} {
 		if e := srv.Shutdown(ctx); e != nil {
 			err = e
 			if s.recorder != nil {
@@ -217,5 +219,14 @@ func (s *Server) upstreamError(w http.ResponseWriter, r *http.Request, err error
 	}
 	msg := upstream.Describe(err)
 	s.log.Warn("request failed", "method", r.Method, "host", r.URL.Host, "status", status, "err", msg)
-	http.Error(w, msg, status)
+	// Client có thể đang gửi dở body. Mặc định net/http đợi hết body rồi mới gửi lỗi.
+	rc := http.NewResponseController(w)
+	rc.EnableFullDuplex()
+	h := w.Header()
+	h.Set("Content-Type", "text/plain; charset=utf-8")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Length", strconv.Itoa(len(msg)+1))
+	w.WriteHeader(status)
+	io.WriteString(w, msg+"\n")
+	rc.Flush()
 }

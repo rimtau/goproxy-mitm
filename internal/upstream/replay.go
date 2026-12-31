@@ -47,6 +47,7 @@ func roundTrip(t *http.Transport, req *http.Request) (*http.Response, error) {
 type attempt struct {
 	cancel            context.CancelCauseFunc
 	hasBody, canRetry bool
+	lost              func()       // có thể nil; được gọi khi đọc thấy kết nối đứt trước khi có phản hồi
 	sent              atomic.Int32 // số kết nối đã bắt đầu nhận request
 	cut               atomic.Bool  // kết nối đứt sau khi bắt đầu gửi, trước khi có phản hồi
 }
@@ -98,18 +99,21 @@ func (c *trackedConn) Read(b []byte) (int, error) {
 		c.mu.Unlock()
 	}
 	if err != nil {
-		c.fail()
+		if a := c.fail(); a != nil && a.lost != nil {
+			a.lost()
+		}
 	}
 	return n, err
 }
 
-func (c *trackedConn) fail() {
+// fail trả về request bị cắt trước khi có phản hồi, hoặc nil.
+func (c *trackedConn) fail() *attempt {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.broken = true
 	a := c.current
 	if a == nil || !c.sent || c.answered {
-		return
+		return nil
 	}
 	a.cut.Store(true)
 	// Transport không bao giờ gửi lại request có body vì không đọc lại được body. Không
@@ -117,4 +121,5 @@ func (c *trackedConn) fail() {
 	if !a.hasBody && !a.mayRetry() {
 		a.cancel(errNotReplayed)
 	}
+	return a
 }

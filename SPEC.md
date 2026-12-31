@@ -211,13 +211,13 @@ capture:
 - `:authority` phải trùng tên với SNI, không có SNI thì trùng với host trong CONNECT. Không phân biệt hoa thường, bỏ qua dấu chấm cuối. Cổng nếu có ghi thì phải trùng cổng trong CONNECT. Sai thì trả 421: không mở kết nối, không gửi đi, không ghi flow.
 - Header `host` mâu thuẫn với `:authority`: trả 400. Quy tắc cho HTTP/1.1 không đổi.
 - Mỗi kết nối client có tối đa 100 stream đồng thời, hoặc 32 khi `reuse_connections` là `false`, báo qua `SETTINGS_MAX_CONCURRENT_STREAMS`.
-- Header của request tối đa 1 MiB, quá thì 431. Header của response tối đa 1 MiB, quá thì 502, kể cả khi server dùng HTTP/1.1.
+- Header của request tối đa 1 MiB, quá thì 431; tối đa 500 trường, theo giới hạn mặc định của `net/http`. Client đã được báo giới hạn này qua SETTINGS mà vẫn gửi vượt xa thì bị đóng kết nối. Header của response tối đa 1 MiB, quá thì 502, kể cả khi server dùng HTTP/1.1.
 - Client hủy stream quá nhanh thì bị đóng kết nối kèm một cảnh báo: cho phép dồn tối đa 200 lần, sau đó 20 lần mỗi giây. Chỉ tính stream do client hủy, không tính stream do server, upstream hoặc proxy kết thúc.
 - Mỗi stream có bộ đệm nhận riêng: 256 KiB từ client, 1 MiB từ server. Bộ đệm của kết nối đủ cho mọi stream, nên một stream bị nghẽn không chặn stream khác. RAM không tăng theo kích thước body.
 - Dữ liệu được đẩy đi ngay, theo cả hai chiều cùng lúc, để SSE và gRPC streaming chạy đúng. Chuyển trailer cả hai chiều, kể cả khi request có `Content-Length`. Response gRPC chỉ có trailer không bị thêm header.
 - Hủy một stream chỉ ảnh hưởng stream đó, ở cả hai phía. Sau GOAWAY, stream mới dùng kết nối mới, stream server còn nhận thì chạy tới hết.
 - Không gửi PING định kỳ, vì một số server gRPC cắt client gửi PING nhiều.
-- Hạn chế đã biết của `net/http`: server hủy stream giữa chừng thì client luôn thấy mã `INTERNAL_ERROR`; trailer của request HTTP/2 mà client không khai báo trước trong header `trailer` bị bỏ; server HTTP/2 trả sớm status từ 300 trở lên thì phần body còn lại của request không được gửi tiếp.
+- Hạn chế đã biết của `net/http`: server hủy stream giữa chừng thì client luôn thấy mã `INTERNAL_ERROR`; trailer của request HTTP/2 mà client không khai báo trước trong header `trailer` bị bỏ; stream có khai báo trailer mà gửi `Proxy-Authorization` trong trailer bị từ chối; server HTTP/2 trả sớm status từ 300 trở lên thì phần body còn lại của request không được gửi tiếp.
 
 ## 8. Ghi flow
 
@@ -240,7 +240,7 @@ capture:
 - Giữ tối đa `max_body_bytes` đầu tiên của mỗi chiều, đúng như trên đường truyền, không giải nén. `size` là dung lượng thật, `truncated` cho biết bản ghi bị cắt. Dữ liệu chuyển đi luôn đầy đủ.
 - Văn bản UTF-8 ghi vào `body`, dữ liệu khác vào `body_base64`.
 - `state` là `done`, `interrupted` (kèm `interrupted_by`: `client`, `server` hoặc `proxy`), `failed` (không có response) hoặc `open`. Flow chưa xong sau 10 giây được ghi trước một dòng `open` không có body; dòng cuối cùng `id` thay thế nó.
-- `client_proto` và `server_proto` là giao thức thật ở mỗi phía, `HTTP/2` hoặc `HTTP/1.1`. Không có `server_proto` nếu lỗi xảy ra trước khi biết giao thức. Với HTTP thường qua upstream `http://` hoặc `https://`, đây là giao thức của upstream. `v` vẫn là 1.
+- `client_proto` và `server_proto` là giao thức thật ở mỗi phía, như `HTTP/2` hoặc `HTTP/1.1`. Không có `server_proto` nếu lỗi xảy ra trước khi biết giao thức. Với HTTP thường qua upstream `http://` hoặc `https://`, đây là giao thức của upstream. `v` vẫn là 1.
 - Không ghi: header proxy đã xóa (trừ `Alt-Svc` của response, vẫn được ghi) hoặc `net/http` tự thêm, thứ tự header, trailer, request bị proxy từ chối trước khi gửi, gồm cả 421.
 - Host khớp `passthrough` không bao giờ có trong file: tunnel không đi qua bộ ghi, và request HTTP thường hoặc đã giải mã không được ghi nếu host trong CONNECT, SNI, URL hoặc header `Host` khớp.
 - `capture.hosts` so với host trong CONNECT, SNI và URL. Host không khớp vẫn được giải mã và chuyển tiếp bình thường.

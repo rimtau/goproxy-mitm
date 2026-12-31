@@ -309,6 +309,7 @@ func Show(w, warn io.Writer, file, id string) error {
 		line("State", r.State)
 	}
 	line("Duration", (time.Duration(r.DurationMS) * time.Millisecond).String())
+	line("Protocol", protocols(r))
 	if r.Error != "" {
 		line("Error", r.Error)
 	}
@@ -323,6 +324,15 @@ func Show(w, warn io.Writer, file, id string) error {
 		}
 	}
 	return out.Flush()
+}
+
+// protocols mô tả giao thức của hai phía. File ghi từ v0.1 không có thông tin này.
+func protocols(r *capture.Record) string {
+	const unknown = "not recorded"
+	if r.ClientProto == "" && r.ServerProto == "" {
+		return unknown
+	}
+	return "client " + cmp.Or(r.ClientProto, unknown) + ", server " + cmp.Or(r.ServerProto, unknown)
 }
 
 func printMessage(w *bufio.Writer, m *capture.Message, state string) error {

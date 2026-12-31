@@ -19,6 +19,7 @@ type summaryWriter struct {
 	skip   bool // không in: các request bên trong tự có dòng riêng
 
 	keepAltSvc bool // host passthrough: giữ nguyên response
+	noFlush    bool // response không có body, nên header được gửi khi handler kết thúc
 }
 
 func (w *summaryWriter) WriteHeader(status int) {
@@ -44,7 +45,15 @@ func (w *summaryWriter) Write(b []byte) (int, error) {
 	return n, err
 }
 
-// Unwrap cho http.ResponseController thấy Flush và Hijack.
+// FlushError được http.ResponseController dùng.
+func (w *summaryWriter) FlushError() error {
+	if w.noFlush {
+		return nil
+	}
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+// Unwrap cho http.ResponseController thấy các khả năng khác, như Hijack.
 func (w *summaryWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // summarize in một dòng cho mỗi request khi h xong, kể cả khi h dừng giữa chừng. Dòng này

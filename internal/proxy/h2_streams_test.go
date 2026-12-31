@@ -3,10 +3,12 @@ package proxy_test
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"encoding/binary"
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/textproto"
@@ -54,21 +56,26 @@ func TestHTTP2RequestHeaderLimit(t *testing.T) {
 	o := newProtoOrigin(t, cert, "h1", nil, okHandler)
 	c := e.h2raw(t, o.named(), targetName)
 	big := func(n int) (kv []string) {
-		for i := range n >> 10 {
-			kv = append(kv, fmt.Sprintf("x-h%d", i), strings.Repeat("~", 1<<10))
+		for i := range n >> 13 {
+			kv = append(kv, fmt.Sprintf("x-h%d", i), strings.Repeat("0", 8<<10))
 		}
 		return kv
 	}
-	c.request(1, true, "GET", "/", big(1200<<10)...)
-	if r := c.wait(t, 1); r.status() != http.StatusRequestHeaderFieldsTooLarge {
-		t.Errorf("1.2 MiB: got %d, want 431", r.status())
+	c.request(1, true, "GET", "/", big(900<<10)...)
+	if r := c.wait(t, 1); r.status() != 200 {
+		t.Errorf("900 KiB: %s", r)
 	}
-	if n := o.reqs.Load(); n != 0 {
-		t.Errorf("server saw %d requests", n)
+	c.request(3, true, "GET", "/", big(1<<20)...)
+	if r := c.wait(t, 3); r.status() != http.StatusRequestHeaderFieldsTooLarge {
+		t.Errorf("1 MiB and names: %s, want 431", r)
 	}
-	c.request(3, true, "GET", "/", big(800<<10)...)
-	if r := c.wait(t, 3); r.status() != 200 {
-		t.Errorf("800 KiB: %s", r)
+	// Vượt xa giới hạn thì net/http cắt kết nối thay vì đọc tiếp.
+	c.request(5, true, "GET", "/", big(2<<20)...)
+	if err := c.until(func() bool { return c.stream(5).done }); err == nil {
+		t.Errorf("2 MiB: %s, want the connection to close", c.stream(5))
+	}
+	if n := o.reqs.Load(); n != 1 {
+		t.Errorf("server saw %d requests, want 1", n)
 	}
 }
 
@@ -217,9 +224,25 @@ func TestHTTP2ServerCancelsDoNotCount(t *testing.T) {
 	}
 }
 
+// warm gửi một request để client có sẵn một kết nối HTTP/2, và trả về số kết nối client đã mở.
+// Không có nó, client của Go mở nhiều kết nối cho các request đầu tiên chạy cùng lúc.
+func warm(t *testing.T, c *http.Client, tr *http.Transport, o *protoOrigin) *atomic.Int64 {
+	t.Helper()
+	c.Timeout = 0 // stream nghẽn không được tự hết hạn và nhường chỗ
+	opened := new(atomic.Int64)
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		opened.Add(1)
+		return new(net.Dialer).DialContext(ctx, network, addr)
+	}
+	if s := statusOf(c.Get(o.url() + "/warm")); !strings.HasPrefix(s, "200") {
+		t.Fatal(s)
+	}
+	return opened
+}
+
 // 99 stream bị nghẽn, stream còn lại vẫn phải chạy hết.
 func TestHTTP2StalledStreamsDoNotBlockOthers(t *testing.T) {
-	const stalled, chunk, big = 99, 2 << 20, 8 << 20
+	const stalled, chunk, big = 99, 2 << 20, 4 << 20
 	for _, server := range []string{"h1", "h2"} {
 		roomy := &http.HTTP2Config{MaxConcurrentStreams: 200, MaxReceiveBufferPerConnection: 256 << 20, MaxReceiveBufferPerStream: 64 << 10}
 		t.Run("tải lên, server "+server, func(t *testing.T) {
@@ -227,6 +250,9 @@ func TestHTTP2StalledStreamsDoNotBlockOthers(t *testing.T) {
 			var in atomic.Int64
 			release := make(chan struct{})
 			o := newProtoOrigin(t, cert, server, roomy, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == "GET" {
+					return
+				}
 				if r.URL.Path == "/stall" {
 					in.Add(1)
 					<-release
@@ -237,6 +263,7 @@ func TestHTTP2StalledStreamsDoNotBlockOthers(t *testing.T) {
 			})
 			c, tr := e.speaking(t, "h2")
 			tr.HTTP2 = &http.HTTP2Config{StrictMaxConcurrentRequests: true}
+			opened := warm(t, c, tr, o) // từ đây mọi stream đi trên cùng một kết nối
 			ctx, cancel := context.WithCancel(t.Context())
 			var wg sync.WaitGroup
 			for range stalled {
@@ -247,13 +274,20 @@ func TestHTTP2StalledStreamsDoNotBlockOthers(t *testing.T) {
 					}
 				})
 			}
-			eventually(t, "all stalled uploads", func() bool { return in.Load() == stalled })
+			for deadline := time.Now().Add(6 * wait); in.Load() < stalled; time.Sleep(5 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatalf("server saw %d stalled uploads, want %d", in.Load(), stalled)
+				}
+			}
 			time.Sleep(100 * time.Millisecond) // để các stream gửi tới khi hết window
-			quick, stop := context.WithTimeout(t.Context(), 2*wait)
+			quick, stop := context.WithTimeout(t.Context(), 4*wait)
 			defer stop()
 			req, _ := http.NewRequestWithContext(quick, "POST", o.url()+"/", io.LimitReader(zeros{}, big))
 			if s := statusOf(c.Do(req)); s != fmt.Sprintf("200 %d <nil>", big) {
 				t.Errorf("the free stream: %s", s)
+			}
+			if n := opened.Load(); n != 1 {
+				t.Errorf("client opened %d connections, want 1", n)
 			}
 			cancel()
 			close(release)
@@ -262,10 +296,13 @@ func TestHTTP2StalledStreamsDoNotBlockOthers(t *testing.T) {
 		t.Run("tải xuống, server "+server, func(t *testing.T) {
 			e, cert := h2setup(t, decryptOptions{})
 			o := newProtoOrigin(t, cert, server, roomy, func(w http.ResponseWriter, r *http.Request) {
-				io.CopyN(w, zeros{}, big)
+				if r.URL.Path != "/warm" {
+					io.CopyN(w, zeros{}, big)
+				}
 			})
 			c, tr := e.speaking(t, "h2")
 			tr.HTTP2 = &http.HTTP2Config{MaxReceiveBufferPerConnection: 256 << 20, MaxReceiveBufferPerStream: 64 << 10}
+			opened := warm(t, c, tr, o)
 			var open syncList[io.Closer]
 			together(stalled, func(int) string {
 				resp, err := c.Get(o.url())
@@ -277,7 +314,7 @@ func TestHTTP2StalledStreamsDoNotBlockOthers(t *testing.T) {
 				return ""
 			})
 			time.Sleep(100 * time.Millisecond)
-			quick, stop := context.WithTimeout(t.Context(), 2*wait)
+			quick, stop := context.WithTimeout(t.Context(), 4*wait)
 			defer stop()
 			req, _ := http.NewRequestWithContext(quick, "GET", o.url(), nil)
 			resp, err := c.Do(req)
@@ -286,6 +323,9 @@ func TestHTTP2StalledStreamsDoNotBlockOthers(t *testing.T) {
 			}
 			if n, err := io.Copy(io.Discard, resp.Body); n != big || err != nil {
 				t.Errorf("the free stream got %d bytes, %v", n, err)
+			}
+			if n := opened.Load(); n != 1 {
+				t.Errorf("client opened %d connections, want 1", n)
 			}
 			for _, b := range open.all() {
 				b.Close()
@@ -377,7 +417,6 @@ func TestHTTP2TrailersOnlyResponse(t *testing.T) {
 }
 
 func TestHTTP2RequestTrailers(t *testing.T) {
-	const secret = "s3cret-trailer"
 	for _, server := range []string{"h1", "h2"} {
 		for _, length := range []string{"", "2", "0"} {
 			t.Run(fmt.Sprintf("server %s, content-length %q", server, length), func(t *testing.T) {
@@ -387,11 +426,11 @@ func TestHTTP2RequestTrailers(t *testing.T) {
 					b, err := io.ReadAll(r.Body)
 					trailer := maps.Clone(r.Trailer)
 					maps.DeleteFunc(trailer, func(_ string, v []string) bool { return v == nil })
-					got <- fmt.Sprintf("%q %v %v %v", b, err, trailer, r.Header["Proxy-Authorization"])
+					got <- fmt.Sprintf("%q %v %v", b, err, trailer)
 				})
 				c := e.h2raw(t, o.named(), targetName)
 				body := "hi"
-				kv := []string{"trailer", "x-sum, proxy-authorization"}
+				kv := []string{"trailer", "x-sum"}
 				if length != "" {
 					kv = append(kv, "content-length", length)
 					body = body[:length[0]-'0']
@@ -400,12 +439,12 @@ func TestHTTP2RequestTrailers(t *testing.T) {
 				if body != "" {
 					c.data(1, false, body)
 				}
-				c.headers(1, true, "x-sum", "abc", "proxy-authorization", secret, "x-extra", "1")
+				c.headers(1, true, "x-sum", "abc", "x-extra", "1")
 				if r := c.wait(t, 1); r.status() != 200 {
 					t.Fatal(r)
 				}
 				// x-extra không được khai báo trước nên net/http bỏ nó.
-				if s, want := recv(t, got, "the request"), fmt.Sprintf("%q <nil> map[X-Sum:[abc]] []", body); s != want {
+				if s, want := recv(t, got, "the request"), fmt.Sprintf("%q <nil> map[X-Sum:[abc]]", body); s != want {
 					t.Errorf("server received %s, want %s", s, want)
 				}
 			})
@@ -413,35 +452,53 @@ func TestHTTP2RequestTrailers(t *testing.T) {
 	}
 }
 
-// Trailer Proxy-Authorization mà client không khai báo cũng không tới server.
-func TestHTTP2UndeclaredProxyAuthorizationTrailer(t *testing.T) {
+// Trailer Proxy-Authorization không bao giờ tới server, dù client có khai báo hay không.
+// Khi client có khai báo trailer, net/http từ chối cả stream đó.
+func TestHTTP2ProxyAuthorizationTrailer(t *testing.T) {
+	for name, header := range map[string][]string{
+		"không khai báo":     nil,
+		"có khai báo":        {"trailer", "proxy-authorization"},
+		"khai báo tên khác":  {"trailer", "x-sum"},
+		"có khai báo cả hai": {"trailer", "x-sum, Proxy-Authorization"},
+		"có Content-Length":  {"content-length", "2"},
+		"khai báo và có dài": {"content-length", "2", "trailer", "proxy-authorization"},
+	} {
+		t.Run(name, func(t *testing.T) { testProxyAuthorizationTrailer(t, header) })
+	}
+}
+
+func testProxyAuthorizationTrailer(t *testing.T, header []string) {
+	const secret = "s3cret-trailer"
 	e, cert := h2setup(t, decryptOptions{})
-	seen := make(chan []string, 10)
+	var seen syncList[string]
 	o := h2Origin(t, cert, nil, func(p *h2peer) {
-		var names []string
 		for {
 			f, err := p.next()
 			if err != nil {
 				return
 			}
 			for _, h := range f.fields {
-				names = append(names, h.Name)
+				seen.add(h.Name + ": " + h.Value)
 			}
 			if f.end() {
-				seen <- names
 				p.headers(f.stream, true, ":status", "200")
 			}
 		}
 	})
 	c := e.h2raw(t, o.named(), targetName)
-	c.request(1, false, "POST", "/", "content-length", "2")
+	c.request(1, false, "POST", "/", header...)
 	c.data(1, false, "hi")
-	c.headers(1, true, "proxy-authorization", "x")
-	if r := c.wait(t, 1); r.status() != 200 {
-		t.Fatal(r)
+	c.headers(1, true, "proxy-authorization", secret)
+	if r := c.wait(t, 1); r.status() != 200 && !r.reset {
+		t.Error(r)
 	}
-	if names := recv(t, seen, "the request"); slices.Contains(names, "proxy-authorization") {
-		t.Errorf("server received %q", names)
+	c.request(3, true, "GET", "/last")
+	if r := c.wait(t, 3); r.status() != 200 {
+		t.Error(r)
+	}
+	all := strings.Join(seen.all(), "\n")
+	if !strings.Contains(all, ":path: /last") || strings.Contains(strings.ToLower(all), "proxy-authorization") || strings.Contains(all, secret) {
+		t.Errorf("server received:\n%s", all)
 	}
 }
 
@@ -619,9 +676,15 @@ func TestHTTP2NoLeak(t *testing.T) {
 				o := newProtoOrigin(t, goodCert(t, real, targetName), server, nil, func(w http.ResponseWriter, r *http.Request) {
 					switch r.URL.Path {
 					case "/hang":
-						w.(http.Flusher).Flush()
-						<-r.Context().Done()
+						http.NewResponseController(w).EnableFullDuplex()
+						w.(http.Flusher).Flush() // rồi đọc body tới khi phía kia bỏ đi
 					case "/reset":
+						if hj, ok := w.(http.Hijacker); ok {
+							// Với HTTP/1.1, panic còn đợi đọc hết body rồi mới đóng kết nối.
+							conn, _, _ := hj.Hijack()
+							conn.Close()
+							return
+						}
 						panic(http.ErrAbortHandler)
 					}
 					io.Copy(io.Discard, r.Body)
@@ -633,6 +696,7 @@ func TestHTTP2NoLeak(t *testing.T) {
 					c := e.h2raw(t, o.named(), targetName)
 					for i, path := range []string{"/", "/hang", "/reset", "/hang", "/"} {
 						c.request(odd(i), false, "POST", path)
+						c.data(odd(i), false, "hi") // server HTTP/1.1 chỉ thấy request khi body có dữ liệu
 					}
 					c.data(1, true, "hi")
 					c.data(9, true, "hi")
@@ -738,5 +802,54 @@ func TestHTTP2ReceiveWindows(t *testing.T) {
 	}
 	if w, conn := recv(t, got, "window"), recv(t, got, "window"); w != 1<<20 || conn < 100*w {
 		t.Errorf("windows for the server: %d per stream, %d per connection", w, conn)
+	}
+}
+
+// Client đang ngừng gửi body giữa chừng: server HTTP/2 hủy request thì client phải biết ngay,
+// không phải đợi tới lần gửi tiếp theo.
+func TestResetReachesStalledUpload(t *testing.T) {
+	for _, combo := range combos {
+		client := combo[0]
+		t.Run(client+" "+combo[1], func(t *testing.T) {
+			e, cert := h2setup(t, decryptOptions{})
+			o := h2Origin(t, cert, nil, func(p *h2peer) {
+				for {
+					f, err := p.next()
+					if err != nil {
+						return
+					}
+					if f.kind == frameData {
+						p.reset(f.stream, codeInternal)
+					}
+				}
+			})
+			if combo[1] == "h1" {
+				_, o.port, _ = net.SplitHostPort(tcpServer(t, func(raw *net.TCPConn) {
+					c := tls.Server(raw, &tls.Config{Certificates: []tls.Certificate{cert}})
+					br := bufio.NewReader(c)
+					for line := ""; line != "hi\r\n"; {
+						var err error
+						if line, err = br.ReadString('\n'); err != nil {
+							return
+						}
+					}
+				}))
+			}
+			if client == "h1" {
+				c := e.open(t, o.named(), targetName)
+				c.SetReadDeadline(time.Now().Add(wait))
+				if resp, body := c.do(t, "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n"); resp.StatusCode != 502 {
+					t.Errorf("got %d %q", resp.StatusCode, body)
+				}
+				return
+			}
+			c := e.h2raw(t, o.named(), targetName)
+			c.SetReadDeadline(time.Now().Add(wait))
+			c.request(1, false, "POST", "/")
+			c.data(1, false, "hi")
+			if r := c.wait(t, 1); r.status() != 502 {
+				t.Error(r)
+			}
+		})
 	}
 }

@@ -113,17 +113,6 @@ func together(n int, send func(i int) string) []string {
 	return out
 }
 
-func countNot(got []string, want string) (n int, first string) {
-	for _, g := range got {
-		if !strings.HasPrefix(g, want) {
-			if n++; n == 1 {
-				first = g
-			}
-		}
-	}
-	return n, first
-}
-
 // 20 stream chạy cùng lúc: một kết nối khi reuse_connections là true, 20 khi là false.
 func TestHTTP2ConnectionCount(t *testing.T) {
 	const streams = 20
@@ -145,9 +134,15 @@ func TestHTTP2ConnectionCount(t *testing.T) {
 				opt := decryptOptions{real: real}
 				px := egressCase{scheme: "http"}.start(t, &opt, noReuse)
 				e := startDecrypt(t, opt)
-				c, _ := e.speaking(t, "h2")
-				if n, first := countNot(together(streams, func(int) string { return statusOf(c.Post(o.url(), "x/y", strings.NewReader("hi"))) }), "200"); n > 0 {
-					t.Errorf("%d requests failed: %s", n, first)
+				// Client của Go có thể tự mở nhiều kết nối, nên ở đây dùng client viết tay.
+				c := e.h2raw(t, o.named(), targetName)
+				for i := range streams {
+					c.request(odd(i), true, "POST", "/")
+				}
+				for i := range streams {
+					if r := c.wait(t, odd(i)); r.status() != 200 {
+						t.Errorf("stream %d: %s", i, r)
+					}
 				}
 				want := int64(streams)
 				if server == "h2" && !noReuse {
@@ -157,8 +152,9 @@ func TestHTTP2ConnectionCount(t *testing.T) {
 					t.Errorf("%d connections to the server, %d CONNECT to the upstream; want %d", o.conns.Load(), len(px.requests.all()), want)
 				}
 				// Lần hai: kết nối cũ được dùng lại, hoặc lại mở mới từng cái.
-				if s := statusOf(c.Get(o.url())); !strings.HasPrefix(s, "200") {
-					t.Error(s)
+				c.request(odd(streams), true, "GET", "/")
+				if r := c.wait(t, odd(streams)); r.status() != 200 {
+					t.Error(r)
 				}
 				if noReuse {
 					want++
@@ -194,14 +190,19 @@ func TestHTTP2ServerStreamLimit(t *testing.T) {
 		io.Copy(io.Discard, r.Body)
 		time.Sleep(50 * time.Millisecond)
 	})
-	c, _ := e.speaking(t, "h2")
-	if n, first := countNot(together(10, func(int) string { return statusOf(c.Post(o.url(), "x/y", strings.NewReader("hi"))) }), "200"); n > 0 {
-		t.Errorf("%d of 10 POSTs failed: %s", n, first)
+	c := e.h2raw(t, o.named(), targetName)
+	for i := range 10 {
+		c.request(odd(i), true, "POST", "/")
+	}
+	for i := range 10 {
+		if r := c.wait(t, odd(i)); r.status() != 200 {
+			t.Errorf("POST %d: %s", i, r)
+		}
 	}
 	if n := o.reqs.Load(); n != 10 {
 		t.Errorf("server saw %d requests, want 10", n)
 	}
-	if n := o.conns.Load(); n < 2 || n > 10 {
+	if n := o.conns.Load(); n < 2 || n > 5 {
 		t.Errorf("%d connections", n)
 	}
 }
@@ -577,6 +578,22 @@ func TestHTTP2SecretsStayOutOfLogAndFile(t *testing.T) {
 				t.Errorf("v%d, protocols %q, %q; want server %q", rec.Version, rec.ClientProto, rec.ServerProto, wantServer)
 			}
 		})
+	}
+}
+
+// Client chọn HTTP/2 rồi lại nói HTTP/1.1: log báo lỗi nhưng không chép lại request.
+func TestHTTP2BadPrefaceStaysOutOfLog(t *testing.T) {
+	e, cert := h2setup(t, decryptOptions{})
+	o := newProtoOrigin(t, cert, "h2", nil, okHandler)
+	c, err := e.tls(t, o.named(), &tls.Config{ServerName: targetName, RootCAs: e.pool, NextProtos: []string{"h2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.WriteString(c, secretRequest(""))
+	io.Copy(io.Discard, c)
+	e.waitLog(t, "WARN", "client: ", "HTTP/2")
+	if strings.Contains(e.log.String(), secPath) {
+		t.Errorf("log contains the request:\n%s", e.log)
 	}
 }
 
