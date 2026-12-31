@@ -180,6 +180,7 @@ capture:
 - Stream body, không đọc hết vào RAM. Chỉ bản ghi bị cắt theo `max_body_bytes`, dữ liệu gửi đi luôn đầy đủ.
 - Không tự giải nén, không tự theo redirect.
 - Xóa hop-by-hop header theo RFC 9110. `Connection: close` từ server không được chuyển về client và không làm đóng kết nối phía client.
+- Chuyển trailer của request tới server, kể cả trailer client không khai báo trước trong header `Trailer`. Bỏ cả tên lẫn giá trị của `Proxy-Authorization`, `Content-Length` và các hop-by-hop header, gồm cả tên được liệt kê trong `Connection`.
 - Xóa header `Alt-Svc` trong response gửi cho client, kể cả response 1xx, với HTTP thường và HTTPS đã giải mã, để client không chuyển sang HTTP/3 và đi vòng qua proxy. File flow vẫn ghi header gốc. Host khớp `passthrough` không đổi: tunnel giữ nguyên, và response HTTP thường của host đó vẫn có `Alt-Svc`.
 - Gửi lại khi kết nối đứt, áp dụng cho cả HTTP thường và HTTPS đã giải mã:
   - Chỉ GET và HEAD không có body được tự gửi lại, tối đa một lần, và chỉ khi kết nối dùng lại bị đứt trước khi có byte phản hồi nào. Lần gửi lại đi qua đúng upstream đó.
