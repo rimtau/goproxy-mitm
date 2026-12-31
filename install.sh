@@ -52,8 +52,11 @@ finish() {
     fi
     systemctl daemon-reload
     if [[ -n $restart_unit ]]; then
-      systemctl reset-failed "$restart_unit" 2>/dev/null
-      systemctl restart "$restart_unit" && say "Đã quay lại bản cũ." >&2
+      if restart "$restart_unit"; then
+        say "Đã quay lại bản cũ." >&2
+      else
+        say "Đã trả lại bản cũ, nhưng dịch vụ $restart_unit chưa chạy lại được." >&2
+      fi
     fi
   fi
   rm -rf "$tmp" "$backup" "$staged"
@@ -212,20 +215,26 @@ lock_down() { # systemd đọc file này bằng quyền root trước khi đổi
   fi
 }
 
-# start chạy lại dịch vụ và chờ tới khi nó nghe được cổng.
-start() {
-  local since pid _
-  since=$(date +%s)
+# restart chạy lại dịch vụ và chờ tới khi nó nghe được cổng.
+restart() {
+  local pid _
   systemctl reset-failed "$1" 2>/dev/null || true
   systemctl restart "$1" || true
   for _ in {1..50}; do
     pid=$(show "$1" MainPID)
     if [[ $pid != 0 && $(ss -Hltnp) == *"pid=$pid,"* ]]; then
-      return
+      return 0
     fi
-    case $(show "$1" SubState) in failed | auto-restart | dead) break ;; esac
+    case $(show "$1" SubState) in failed | auto-restart | dead) return 1 ;; esac
     sleep 0.2
   done
+  return 1
+}
+
+start() {
+  local since
+  since=$(date +%s)
+  if restart "$1"; then return; fi
   journalctl -u "$1" --since "@$since" --no-pager -o cat -n 20 >&2 || true
   die "dịch vụ $1 không chạy được, xem log ở trên."
 }
@@ -359,9 +368,7 @@ EOF
     for file in "${env_files[@]}"; do
       say "EnvironmentFile=$file"
     done
-    if [[ -n $xdg ]]; then
-      say "Environment=XDG_CONFIG_HOME=$xdg"
-    fi
+    say "Environment=XDG_CONFIG_HOME=$xdg"
     cat <<EOF
 ExecStart=$bin -config $config
 Restart=on-failure
@@ -391,8 +398,7 @@ EOF
 }
 
 install_new() {
-  local kind name missing=() ca=() home base file url='' login='' password='' port=8080 names=() values=()
-  xdg=''
+  local kind name missing=() ca=() file url='' login='' password='' port=8080 names=() values=()
   bin=$default_bin
   if [[ -e $bin ]] && ! is_ours "$bin"; then
     die "$bin đã có và không phải goproxy-mitm. Chưa thay đổi gì."
@@ -472,14 +478,11 @@ install_new() {
     lock_down "$file"
   done
 
-  # CA nằm trong $XDG_CONFIG_HOME/goproxy-mitm/ca, mặc định là ~/.config/goproxy-mitm/ca.
-  home=$(getent passwd "$user" | cut -d: -f6)
-  base=$var/.config
+  # CA nằm trong $XDG_CONFIG_HOME/goproxy-mitm/ca. Luôn ghi rõ biến này, vì /etc/environment
+  # của máy có thể đặt nó thành thư mục của user khác, và sudo giữ giá trị đó.
+  xdg=$var/.config
   if ((${#ca[@]} == 1)); then
-    base=$(dirname "$(dirname "${ca[0]}")")
-  fi
-  if [[ $base != "$home/.config" ]]; then
-    xdg=$base
+    xdg=$(dirname "$(dirname "${ca[0]}")")
   fi
 
   put_binary
@@ -488,15 +491,13 @@ install_new() {
   start goproxy
   systemctl enable -q goproxy
 
-  local as_user="sudo -u $user -H"
-  if [[ -n $xdg ]]; then as_user="sudo -u $user env XDG_CONFIG_HOME=$xdg"; fi
   port=$(ss -Hltnp | awk -v pid="pid=$(show goproxy MainPID)," 'index($0, pid) && !n++ { print $4 }')
   cat <<EOF
 
 Đã cài $tag. Proxy đang chạy ở $port và tự chạy khi bật máy.
 
 Thử ngay:
-  $as_user goproxy-mitm ca export > ca.pem
+  sudo -u $user env XDG_CONFIG_HOME=$xdg goproxy-mitm ca export > ca.pem
   curl --cacert ca.pem -x http://$port https://example.com
 
 Cấu hình:  $config

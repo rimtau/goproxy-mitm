@@ -41,7 +41,7 @@ Trước khi cài, script so SHA-256 của file tải về với `SHA256SUMS` tr
 Thử proxy:
 
 ```
-sudo -u goproxy -H goproxy-mitm ca export > ca.pem
+sudo -u goproxy env XDG_CONFIG_HOME=/var/lib/goproxy/.config goproxy-mitm ca export > ca.pem
 curl --cacert ca.pem -x http://127.0.0.1:8080 https://example.com
 ```
 

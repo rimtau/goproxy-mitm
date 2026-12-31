@@ -277,7 +277,7 @@ class InstallTest(unittest.TestCase):
         accepted, refused = self.upstream.accepted, self.upstream.refused
         self.assertEqual(self.curl("http://target.test/", port=port), "hello over http")
         pem = self.tmp / "ca.pem"
-        pem.write_text(run(*(ca_command or ("sudo", "-u", "goproxy", "-H", BIN)), "ca", "export"))
+        pem.write_text(run(*(ca_command or ("sudo", "-u", "goproxy", "env", f"XDG_CONFIG_HOME={VAR}/.config", BIN)), "ca", "export"))
         self.assertEqual(self.curl("https://target.test/", "--cacert", pem, port=port), "hello over https")
         self.assertEqual((self.upstream.accepted - accepted, self.upstream.refused - refused), (2, 0))
 
