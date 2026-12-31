@@ -112,6 +112,9 @@ func NewOrigin(cfg OriginConfig) *Origin {
 	}
 	t.MaxResponseHeaderBytes = maxOriginHeader
 	t.DisableKeepAlives = cfg.NoReuse
+	// Origin tự đóng kết nối rảnh. Timer của net/http bị bật lại khi stream cuối kết thúc sau
+	// khi kết nối đã đóng, và giữ mọi thứ của client đó trong bộ nhớ thêm 90 giây.
+	t.IdleConnTimeout = 0
 	o := &Origin{transport: t, noReuse: cfg.NoReuse}
 	o.ctx, o.cancel = context.WithCancel(context.Background())
 	return o
@@ -302,6 +305,9 @@ func (o *Origin) addLocked(c *originConn) bool {
 			go o.remove(c)
 		} else if cc.InFlight() == 0 {
 			c.idle.Reset(idleConnTimeout)
+			if c.gone.Load() {
+				c.idle.Stop() // stream cuối kết thúc sau khi kết nối đã rời pool
+			}
 		}
 	})
 	return true
@@ -332,6 +338,7 @@ func (o *Origin) Close() {
 	o.closed = true
 	o.cancel()
 	for _, c := range o.conns {
+		c.gone.Store(true) // trước Stop, để state hook không bật lại timer
 		c.idle.Stop()
 		go c.cc.Close() // có thể chờ gửi alert TLS trong chốc lát
 	}

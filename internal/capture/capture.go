@@ -70,6 +70,13 @@ func (m *Memory) Wrap(next http.RoundTripper) http.RoundTripper {
 // Interrupt báo rằng các request còn lại sắp bị proxy cắt.
 func (m *Memory) Interrupt() { m.core.interrupting.Store(true) }
 
+// Clear bỏ các flow đã ghi.
+func (m *Memory) Clear() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.done = nil
+}
+
 // Flows trả về bản sao các flow đã kết thúc.
 func (m *Memory) Flows() []Flow {
 	m.mu.Lock()

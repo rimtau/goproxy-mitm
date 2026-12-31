@@ -27,7 +27,8 @@ type originConn struct {
 	net   *originNetConn
 	http2 bool
 	idle  *time.Timer
-	used  bool // đã có request giữ chỗ; giữ bởi Origin.mu
+	gone  atomic.Bool // Origin đã đóng, không được bật lại idle
+	used  bool        // đã có request giữ chỗ; giữ bởi Origin.mu
 	// served cho biết kết nối đã trả lời ít nhất một request. Request hỏng trên kết nối chưa
 	// từng trả lời thì không được gửi lại.
 	served atomic.Bool

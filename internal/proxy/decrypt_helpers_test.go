@@ -188,6 +188,9 @@ func startDecrypt(t *testing.T, o decryptOptions) *decryptEnv {
 	if o.recorder != nil {
 		rec = o.recorder
 	}
+	// Chạy sau khi proxy dừng. net/http giữ kết nối bị ngắt thêm tối đa 2 phút, và qua đó giữ
+	// mọi body đã ghi trong RAM, làm sai số đo của các test bộ nhớ chạy sau.
+	t.Cleanup(e.flows.Clear)
 	e.testProxy = startProxy(t, options{
 		log:      e.log,
 		idle:     o.idle,
