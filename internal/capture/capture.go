@@ -35,6 +35,8 @@ type Flow struct {
 	ResponseBody   []byte
 	Start, End     time.Time
 	Err            error // lỗi khi gửi request hoặc đọc response
+	// Giao thức thật ở mỗi phía, "HTTP/2" hoặc "HTTP/1.1". ServerProto rỗng nếu chưa biết.
+	ClientProto, ServerProto string
 
 	// Size là số byte đã đi qua, có thể lớn hơn phần giữ lại trong body.
 	RequestSize, ResponseSize int64

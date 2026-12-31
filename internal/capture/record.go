@@ -24,6 +24,8 @@ type Record struct {
 	Method        string    `json:"method"`
 	Host          string    `json:"host"` // host trong URL
 	URL           string    `json:"url"`
+	ClientProto   string    `json:"client_proto,omitempty"`
+	ServerProto   string    `json:"server_proto,omitempty"`
 	Request       Message   `json:"request"`
 	Response      *Message  `json:"response,omitempty"`
 }

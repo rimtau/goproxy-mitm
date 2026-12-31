@@ -24,8 +24,8 @@ type Config struct {
 	Upstreams []upstream.Proxy
 	Rules     []upstream.Rule
 	Default   string
-	// Passthrough và InsecureHosts là các mẫu host trong mục tls.
-	Passthrough, InsecureHosts []string
+	// Passthrough, InsecureHosts và HTTP1Only là các mẫu host trong mục tls.
+	Passthrough, InsecureHosts, HTTP1Only []string
 	// Capture là nil nếu không có capture.file.
 	Capture *Capture
 	// Warnings là các cảnh báo cần in khi khởi động.

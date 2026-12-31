@@ -395,3 +395,25 @@ func TestReadingDoesNotBlockRotation(t *testing.T) {
 		t.Errorf("read after rename: %q, %v", b, err)
 	}
 }
+
+func TestShowProtocols(t *testing.T) {
+	both, client, old := record("r-1", "a.example", nil), record("r-2", "a.example", nil), record("r-3", "a.example", nil)
+	both.ClientProto, both.ServerProto = "HTTP/2", "HTTP/1.1"
+	client.ClientProto = "HTTP/2"
+	path := flowFile(t, both, client, old)
+	if raw, _ := os.ReadFile(path); strings.Count(string(raw), "_proto") != 3 {
+		t.Fatalf("a flow without protocols does not look like one from v0.1:\n%s", raw)
+	}
+	for id, want := range map[string]string{
+		"r-1": "Protocol  client HTTP/2, server HTTP/1.1\n",
+		"r-2": "Protocol  client HTTP/2, server not recorded\n",
+		"r-3": "Protocol  not recorded\n",
+	} {
+		if out := show(t, path, id); !strings.Contains(out, want) {
+			t.Errorf("%s: output lacks %q:\n%s", id, want, out)
+		}
+	}
+	if out, _ := list(t, path, "", 50); strings.Contains(out, "HTTP/2") || ids(out) != "r-1 r-2 r-3" {
+		t.Errorf("list:\n%s", out)
+	}
+}

@@ -153,6 +153,19 @@ func TestLoadTLS(t *testing.T) {
 	}
 }
 
+func TestLoadHTTP1Only(t *testing.T) {
+	c, err := load(t, "default: direct\ntls:\n  http1_only: [\"*\", \"*.old.example\", 10.0.0.1]\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(c.HTTP1Only, []string{"*", "*.old.example", "10.0.0.1"}) || len(c.Warnings) != 0 {
+		t.Errorf("http1_only = %q, warnings %q", c.HTTP1Only, c.Warnings)
+	}
+	if _, err := load(t, "default: direct\ntls:\n  http1_only: [\"a:1\"]\n"); err == nil || !strings.Contains(err.Error(), "tls.http1_only[0]") {
+		t.Errorf("bad host: %v", err)
+	}
+}
+
 func TestLoadErrorsNameTheField(t *testing.T) {
 	up := func(body string) string {
 		return "upstreams:\n  office:\n" + body + "default: office\n"

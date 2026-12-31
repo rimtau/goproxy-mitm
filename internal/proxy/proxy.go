@@ -62,6 +62,7 @@ type Decrypt struct {
 	CA          *ca.Authority
 	Passthrough upstream.HostList // host không bị giải mã
 	Insecure    upstream.HostList // host không bị kiểm tra chứng chỉ
+	HTTP1Only   upstream.HostList // host không dùng HTTP/2, ở cả hai phía
 	// RootCAs dùng để kiểm tra chứng chỉ của server. nil là CA của hệ thống.
 	RootCAs *x509.CertPool
 	// HandshakeTimeout là hạn cho mỗi lần bắt tay TLS, với client và với server.
