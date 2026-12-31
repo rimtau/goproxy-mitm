@@ -18,6 +18,9 @@ func normalizeHost(host string) string {
 	return host
 }
 
+// SameHost cho biết a và b là cùng một host, không phân biệt hoa thường và dấu chấm cuối.
+func SameHost(a, b string) bool { return normalizeHost(a) == normalizeHost(b) }
+
 // hostPattern là một mẫu host trong rule.
 type hostPattern struct {
 	host     string // với wildcard, phần sau dấu *, bắt đầu bằng dấu chấm

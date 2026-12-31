@@ -24,8 +24,8 @@ type Config struct {
 	Upstreams []upstream.Proxy
 	Rules     []upstream.Rule
 	Default   string
-	// Passthrough và InsecureHosts là các mẫu host trong mục tls.
-	Passthrough, InsecureHosts []string
+	// Passthrough, InsecureHosts và HTTP1Only là các mẫu host trong mục tls.
+	Passthrough, InsecureHosts, HTTP1Only []string
 	// Capture là nil nếu không có capture.file.
 	Capture *Capture
 	// Warnings là các cảnh báo cần in khi khởi động.
@@ -83,7 +83,12 @@ func (l *loader) root(n *yaml.Node) error {
 		"default":   l.def.read,
 		"tls": func(n *yaml.Node, path string) error {
 			return fields(n, path, map[string]func(*yaml.Node, string) error{
-				"passthrough":    func(n *yaml.Node, path string) error { return eachItem(n, path, l.passthrough) },
+				"passthrough": func(n *yaml.Node, path string) error {
+					return eachItem(n, path, hostsInto(&l.cfg.Passthrough))
+				},
+				"http1_only": func(n *yaml.Node, path string) error {
+					return eachItem(n, path, hostsInto(&l.cfg.HTTP1Only))
+				},
 				"insecure_hosts": func(n *yaml.Node, path string) error { return eachItem(n, path, l.insecureHost) },
 			})
 		},
@@ -161,16 +166,19 @@ func checkHeaderName(s string) error {
 	return nil
 }
 
-func (l *loader) passthrough(n *yaml.Node, path string) error {
-	host, err := readString(n, path)
-	if err != nil {
-		return err
+// hostsInto đọc một mẫu host, có thể là "*", rồi thêm vào list.
+func hostsInto(list *[]string) func(n *yaml.Node, path string) error {
+	return func(n *yaml.Node, path string) error {
+		host, err := readString(n, path)
+		if err != nil {
+			return err
+		}
+		if err := checkHost(host); err != nil {
+			return errAt(n, path, "%v", err)
+		}
+		*list = append(*list, host)
+		return nil
 	}
-	if err := checkHost(host); err != nil {
-		return errAt(n, path, "%v", err)
-	}
-	l.cfg.Passthrough = append(l.cfg.Passthrough, host)
-	return nil
 }
 
 func (l *loader) insecureHost(n *yaml.Node, path string) error {

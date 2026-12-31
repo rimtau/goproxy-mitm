@@ -4,8 +4,10 @@ package capture
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -35,6 +37,8 @@ type Flow struct {
 	ResponseBody   []byte
 	Start, End     time.Time
 	Err            error // lỗi khi gửi request hoặc đọc response
+	// Giao thức thật ở mỗi phía, như "HTTP/2" hoặc "HTTP/1.1". ServerProto rỗng nếu chưa biết.
+	ClientProto, ServerProto string
 
 	// Size là số byte đã đi qua, có thể lớn hơn phần giữ lại trong body.
 	RequestSize, ResponseSize int64
@@ -65,6 +69,13 @@ func (m *Memory) Wrap(next http.RoundTripper) http.RoundTripper {
 
 // Interrupt báo rằng các request còn lại sắp bị proxy cắt.
 func (m *Memory) Interrupt() { m.core.interrupting.Store(true) }
+
+// Clear bỏ các flow đã ghi.
+func (m *Memory) Clear() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.done = nil
+}
 
 // Flows trả về bản sao các flow đã kết thúc.
 func (m *Memory) Flows() []Flow {
@@ -125,7 +136,7 @@ func (b *budget) release(n int64) {
 func (c *core) start(req *http.Request) *exchange {
 	x := &exchange{c: c, ctx: req.Context(), flow: Flow{
 		State: StateOpen, Method: req.Method, URL: req.URL.String(), Host: req.Host, Target: req.URL.Host,
-		RequestHeader: req.Header.Clone(), Start: time.Now(),
+		RequestHeader: req.Header.Clone(), Start: time.Now(), ClientProto: protoName(req.Proto),
 		RequestComplete: req.Body == nil || req.Body == http.NoBody,
 	}}
 	if c.redact != nil {
@@ -171,9 +182,9 @@ type recorder struct {
 
 func (r *recorder) RoundTrip(req *http.Request) (*http.Response, error) {
 	x := r.core.start(req)
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{GotConn: x.connected}))
 	if req.Body != nil && req.Body != http.NoBody {
 		body := req.Body
-		req = req.WithContext(req.Context()) // bản sao: không được sửa request gốc
 		req.Body = &tee{ReadCloser: body, x: x, length: req.ContentLength,
 			data: &x.flow.RequestBody, size: &x.flow.RequestSize, complete: &x.flow.RequestComplete}
 	}
@@ -225,6 +236,27 @@ func (x *exchange) hold(n int64) {
 	x.flow = Flow{}
 }
 
+// connected ghi nhận giao thức của kết nối tới server, để flow lỗi cũng có thông tin này.
+func (x *exchange) connected(info httptrace.GotConnInfo) {
+	proto := "HTTP/1.1"
+	if c, ok := info.Conn.(interface{ ConnectionState() tls.ConnectionState }); ok && c.ConnectionState().NegotiatedProtocol == "h2" {
+		proto = "HTTP/2"
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if !x.ended && !x.tooBig {
+		x.flow.ServerProto = proto
+	}
+}
+
+// protoName đổi tên giao thức của net/http sang cách viết thông thường.
+func protoName(proto string) string {
+	if proto == "HTTP/2.0" {
+		return "HTTP/2"
+	}
+	return proto
+}
+
 func (x *exchange) answered(resp *http.Response) {
 	h := resp.Header
 	if x.c.redact != nil {
@@ -237,7 +269,7 @@ func (x *exchange) answered(resp *http.Response) {
 	if x.ended {
 		return
 	}
-	x.flow.Status, x.flow.ResponseHeader = resp.StatusCode, h
+	x.flow.Status, x.flow.ResponseHeader, x.flow.ServerProto = resp.StatusCode, h, protoName(resp.Proto)
 	x.hold(headerSize(h))
 }
 

@@ -24,6 +24,8 @@ type Record struct {
 	Method        string    `json:"method"`
 	Host          string    `json:"host"` // host trong URL
 	URL           string    `json:"url"`
+	ClientProto   string    `json:"client_proto,omitempty"`
+	ServerProto   string    `json:"server_proto,omitempty"`
 	Request       Message   `json:"request"`
 	Response      *Message  `json:"response,omitempty"`
 }
@@ -44,7 +46,7 @@ func newRecord(f *Flow) Record {
 	r := Record{
 		Version: recordVersion, ID: f.ID, State: f.State, InterruptedBy: f.InterruptedBy,
 		Start: f.Start.UTC(), DurationMS: f.End.Sub(f.Start).Milliseconds(),
-		Method: f.Method, Host: f.Target, URL: f.URL,
+		Method: f.Method, Host: f.Target, URL: f.URL, ClientProto: f.ClientProto, ServerProto: f.ServerProto,
 		Request: newMessage(f.RequestHeader, f.RequestBody, f.RequestSize, f.RequestComplete),
 	}
 	// net/http tách Host khỏi các header khác.

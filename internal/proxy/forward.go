@@ -15,7 +15,7 @@ import (
 var forwardingHeaders = []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"}
 
 // forward chuyển tiếp một request có URL đầy đủ qua rt.
-func (s *Server) forward(w http.ResponseWriter, r *http.Request, rt http.RoundTripper) {
+func (s *Server) forward(w *summaryWriter, r *http.Request, rt http.RoundTripper) {
 	rp := httputil.ReverseProxy{
 		Rewrite:       restoreRequest,
 		Transport:     rt,
@@ -33,6 +33,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, rt http.RoundTr
 					w.Header()[h] = nil
 				}
 			}
+			keepShape(w, r, resp)
 			resp.Body = &reportBody{resp.Body, func(err error) {
 				if r.Context().Err() == nil {
 					s.log.Warn("response interrupted", "method", r.Method, "host", r.URL.Host,
@@ -68,7 +69,7 @@ func restoreRequest(pr *httputil.ProxyRequest) {
 			pr.Out.Header[h] = v
 		}
 	}
-	// v0.1 chưa hỗ trợ WebSocket, nên không chuyển yêu cầu nâng cấp giao thức.
+	// Chưa hỗ trợ WebSocket, nên không chuyển yêu cầu nâng cấp giao thức.
 	pr.Out.Header.Del("Connection")
 	pr.Out.Header.Del("Upgrade")
 	forwardTrailer(pr)
@@ -84,8 +85,15 @@ var droppedTrailers = []string{
 // forwardTrailer chuyển trailer của request. net/http chỉ biết giá trị, và các trailer client
 // không khai báo trước, khi đã đọc hết body; bản sao mà ReverseProxy tạo từ đầu không có chúng.
 func forwardTrailer(pr *httputil.ProxyRequest) {
-	if pr.In.ContentLength >= 0 || pr.Out.Body == nil {
-		return // chỉ body dạng chunked mới có trailer
+	switch {
+	case pr.Out.Body == nil:
+		return
+	case pr.In.ProtoMajor == 2:
+		if pr.In.Trailer == nil {
+			return // net/http bỏ trailer HTTP/2 không được khai báo, nên sẽ không có gì thêm
+		}
+	case pr.In.ContentLength >= 0:
+		return // với HTTP/1.1, chỉ body dạng chunked mới có trailer
 	}
 	// Map không nil thì Transport gửi những gì có trong đó sau body, kể cả tên chưa khai báo.
 	out := make(http.Header)

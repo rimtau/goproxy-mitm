@@ -17,6 +17,7 @@ Client --TLS (cert do CA nội bộ ký)--> Proxy --[upstream proxy]--TLS (cert 
 
 Go, bản stable mới nhất. Ưu tiên thư viện chuẩn: `crypto/tls`, `crypto/x509`, `net/http`.
 Thư viện ngoài được phép: `golang.org/x/net` (SOCKS5, HTTP/2, WebSocket) `go.yaml.in/yaml/v3` (đọc YAML) và `golang.org/x/sys` (chỉ dùng để đặt quyền và khóa file trên Windows). Riêng lệnh xem flow được dùng `github.com/andybalholm/brotli` và `github.com/klauspost/compress` để giải nén br và zstd; phần proxy không dùng hai thư viện này. Ghim phiên bản trong `go.mod`.
+HTTP/2 dùng bản có sẵn trong `net/http`; chỉ test được dùng thêm `golang.org/x/net/http2/hpack`.
 Thêm thư viện khác phải hỏi trước.
 
 ## 3. Phạm vi
@@ -30,7 +31,7 @@ Thêm thư viện khác phải hỏi trước.
 
 ### Để sau
 
-- v0.2: HTTP/2, WebSocket
+- v0.2: HTTP/2 cho host được giải mã (đã chốt trong tài liệu này), WebSocket (chưa lập kế hoạch)
 - v0.3: giao diện web, sửa và replay request
 - v0.4: script/addon
 
@@ -38,7 +39,7 @@ Thêm thư viện khác phải hỏi trước.
 
 - HTTP/3/QUIC, transparent mode
 - Vượt certificate pinning
-- Giả TLS fingerprint
+- Giả TLS fingerprint hoặc HTTP/2 fingerprint. Server và client thấy đặc điểm TLS và HTTP/2 của Go
 - Chạy như dịch vụ proxy công cộng
 
 ## 4. Giải mã HTTPS
@@ -68,7 +69,9 @@ Thêm thư viện khác phải hỏi trước.
 - Request luôn tới địa chỉ ghi trong CONNECT, không theo header `Host`. Mỗi kết nối của client có kết nối riêng tới server.
 - Luôn kiểm tra chứng chỉ thật của server theo SNI của client (không có SNI thì theo host trong CONNECT), trước khi gửi bất kỳ byte HTTP nào. Sai thì trả 502 kèm lý do cho request bên trong kết nối đã giải mã.
 - Tắt kiểm tra chỉ được làm cho từng host qua `insecure_hosts`, và phải in cảnh báo.
-- v0.1 chỉ quảng bá ALPN `http/1.1` ở cả hai phía.
+- Quảng bá ALPN `h2` và `http/1.1` ở cả hai phía. Hai phía chọn độc lập: client dùng HTTP/2 với server chỉ có HTTP/1.1, hoặc ngược lại, đều chạy được.
+- Host khớp `tls.http1_only` chỉ được quảng bá `http/1.1` ở cả hai phía. Xét theo host trong CONNECT và SNI.
+- HTTP thường và kết nối tới upstream proxy vẫn là HTTP/1.1.
 
 ### Bỏ qua giải mã
 
@@ -84,6 +87,7 @@ Thêm thư viện khác phải hỏi trước.
 ### Client từ chối chứng chỉ
 
 - Lỗi khi bắt tay: ghi rõ host, gợi ý cài CA hoặc thêm host vào `passthrough`. Proxy không phân biệt chắc chắn được pinning với việc chưa cài CA, nên thông báo nêu cả hai.
+- Client chỉ nhận HTTP/2 mà host nằm trong `http1_only`: log nói rõ tùy chọn này là nguyên nhân.
 - Bắt tay xong rồi client đóng mà không gửi request, ba lần liên tiếp với cùng host và chưa request nào tới được: cảnh báo có thể do pinning.
 - Không tự thêm host vào `passthrough`.
 
@@ -93,10 +97,10 @@ Thêm thư viện khác phải hỏi trước.
 - Mỗi request in một dòng tóm tắt khi kết thúc, kể cả khi không ghi flow, chỉ gồm method, host, status client nhận, dung lượng body của response và thời gian. Tunnel in một dòng `CONNECT` với tổng dung lượng hai chiều.
 - Ký tự điều khiển trong dữ liệu từ client và server không bao giờ được in nguyên dạng ra terminal.
 
-### Hạn chế của v0.1 với host bị giải mã
+### Hạn chế với host bị giải mã
 
-- Request WebSocket nhận 501 kèm lý do, log gợi ý thêm host vào `passthrough`.
-- Ứng dụng chỉ dùng HTTP/2 và server bắt client có chứng chỉ riêng (mTLS) cũng cần `passthrough`.
+- Request WebSocket nhận 501 kèm lý do, log gợi ý thêm host vào `passthrough`. Qua HTTP/2, proxy không quảng bá WebSocket.
+- Server bắt client có chứng chỉ riêng (mTLS) cần `passthrough`.
 
 ## 5. Upstream proxy
 
@@ -117,9 +121,11 @@ Thêm thư viện khác phải hỏi trước.
 - Upstream treo thì hết timeout phải trả 502. Timeout: kết nối TCP 10 giây, TLS với proxy 10 giây, chờ proxy trả lời CONNECT hoặc SOCKS5 30 giây.
 - Connection pool tách riêng theo từng upstream. Với HTTPS đã giải mã, kết nối ra ngoài chỉ được dùng lại trong cùng một kết nối của client; hai kết nối của client không bao giờ dùng chung, kể cả khi tới cùng host.
 - Mỗi upstream có tùy chọn `reuse_connections`, mặc định `true`. Khi `false`, mỗi request HTTP mở một kết nối mới tới upstream, dùng cho rotating proxy đổi IP theo kết nối.
+  - Với HTTPS đã giải mã và `true`: các stream của một kết nối client tới server HTTP/2 dùng chung một kết nối, chỉ mở thêm khi server hết chỗ cho stream mới. Với server HTTP/1.1, mỗi kết nối phục vụ một request tại một thời điểm rồi được dùng lại.
+  - Với HTTPS đã giải mã và `false`: mỗi request hoặc stream dùng một kết nối riêng, đóng khi xong.
   - Từng request trong HTTPS đã giải mã cũng theo tùy chọn này. Upstream được chọn theo host trong CONNECT. Kết nối mở sẵn lúc CONNECT dùng cho request đầu tiên.
   - Tunnel không giải mã, kể cả `passthrough`, luôn dùng một kết nối cho cả tunnel.
-  - Khi `false`, server đích (hoặc upstream, với HTTP thường qua `http://` và `https://`) thấy thêm header `Connection: close`. Kết nối phía client vẫn được giữ mở.
+  - Khi `false`, server đích (hoặc upstream, với HTTP thường qua `http://` và `https://`) thấy thêm header `Connection: close`, trừ khi nó dùng HTTP/2 vì HTTP/2 không có header này. Kết nối phía client vẫn được giữ mở.
 - Phân biệt rõ lỗi: không kết nối được proxy, sai xác thực (407), proxy không tới được đích, lỗi TLS của server.
 
 ## 6. Cấu hình
@@ -131,6 +137,7 @@ tls:
   passthrough:
     - "*.bank.example"
   insecure_hosts: []
+  http1_only: []
 
 upstreams:
   office:
@@ -164,7 +171,8 @@ capture:
 - Mật khẩu chỉ đọc từ biến môi trường, không in ra log hay thông báo lỗi. `username_env` và `password_env` phải khai báo cùng nhau; biến bị thiếu hoặc rỗng thì dừng.
 - `reuse_connections` (tùy chọn) nhận `true` hoặc `false`; xem mục 5.
 - `ca_file` (tùy chọn) chỉ dùng cho upstream `https://`. Đường dẫn tương đối tính từ thư mục chứa file cấu hình.
-- `tls.passthrough` và `tls.insecure_hosts` dùng mẫu host giống rule. Riêng `passthrough` nhận thêm `"*"`. Mỗi mục trong `insecure_hosts` in một cảnh báo khi khởi động.
+- `tls.passthrough`, `tls.insecure_hosts` và `tls.http1_only` dùng mẫu host giống rule. Riêng `passthrough` và `http1_only` nhận thêm `"*"`. Mỗi mục trong `insecure_hosts` in một cảnh báo khi khởi động.
+- `tls.http1_only` tắt HTTP/2 cho các host khớp, `"*"` là tắt cho mọi host. Dòng trạng thái giải mã khi khởi động ghi số mục trong danh sách.
 - `capture`: xem mục 8. Không có `capture.file` thì không ghi gì và không tạo file; các trường `capture` khác khi đó chỉ được kiểm tra và in một cảnh báo.
   - `file`: đường dẫn tương đối tính từ thư mục chứa file cấu hình.
   - `hosts`: chỉ ghi các host khớp, cùng cú pháp với `passthrough`. Để trống thì ghi tất cả.
@@ -184,7 +192,10 @@ capture:
 - Xóa header `Alt-Svc` trong response gửi cho client, kể cả response 1xx, với HTTP thường và HTTPS đã giải mã, để client không chuyển sang HTTP/3 và đi vòng qua proxy. File flow vẫn ghi header gốc. Host khớp `passthrough` không đổi: tunnel giữ nguyên, và response HTTP thường của host đó vẫn có `Alt-Svc`.
 - Gửi lại khi kết nối đứt, áp dụng cho cả HTTP thường và HTTPS đã giải mã:
   - Chỉ GET và HEAD không có body được tự gửi lại, tối đa một lần, và chỉ khi kết nối dùng lại bị đứt trước khi có byte phản hồi nào. Lần gửi lại đi qua đúng upstream đó.
+  - Với HTTP/2, quy tắc trên áp dụng cho cả kết nối đứt, GOAWAY, REFUSED_STREAM và RST_STREAM. "Kết nối dùng lại" là kết nối đã phục vụ ít nhất một request trước đó.
+  - Request chưa gửi byte nào được chuyển sang kết nối khác, với mọi method. Đây không phải là gửi lại.
   - Mọi method khác (POST, PUT, PATCH, DELETE...), dù không có body và dù có `Idempotency-Key`, không được gửi lại khi đã bắt đầu gửi. Client nhận 502 ghi rõ request không được gửi lại.
+  - Khi server báo chắc chắn chưa xử lý request (REFUSED_STREAM, hoặc GOAWAY không tính tới request đó), lý do trong 502 nói thêm điều này, để client biết là gửi lại được. Không nói vậy khi kết nối đứt hoặc với mã lỗi khác.
 - Có timeout cho kết nối, TLS handshake và header. Không đặt timeout tổng cho response, để SSE và tải file lớn vẫn chạy.
 - Client ngắt giữa chừng thì hủy request phía server.
 - Phát hiện request trỏ về chính proxy để tránh vòng lặp, trả 508:
@@ -194,6 +205,19 @@ capture:
 - Hạn chế đã biết: khi đi qua upstream, tên miền khác `localhost` mà trỏ về proxy thì không bị phát hiện, vì không được phân giải DNS của đích tại local.
 - Hạn chế đã biết: `net/http` không giữ nguyên thứ tự và kiểu chữ hoa/thường của header.
 - Hạn chế đã biết: khi server gửi `Connection: close, X-Hop`, `net/http` xóa header `Connection` trước khi proxy đọc được, nên `X-Hop` vẫn tới client. Các hop-by-hop header chuẩn vẫn bị xóa.
+
+### HTTP/2 với host đã giải mã
+
+- `:authority` phải trùng tên với SNI, không có SNI thì trùng với host trong CONNECT. Không phân biệt hoa thường, bỏ qua dấu chấm cuối. Cổng nếu có ghi thì phải trùng cổng trong CONNECT. Sai thì trả 421: không mở kết nối, không gửi đi, không ghi flow.
+- Header `host` mâu thuẫn với `:authority`: trả 400. Quy tắc cho HTTP/1.1 không đổi.
+- Mỗi kết nối client có tối đa 100 stream đồng thời, hoặc 32 khi `reuse_connections` là `false`, báo qua `SETTINGS_MAX_CONCURRENT_STREAMS`.
+- Header của request tối đa 1 MiB, quá thì 431; tối đa 500 trường, theo giới hạn mặc định của `net/http`. Client đã được báo giới hạn này qua SETTINGS mà vẫn gửi vượt xa thì bị đóng kết nối. Header của response tối đa 1 MiB, quá thì 502, kể cả khi server dùng HTTP/1.1.
+- Client hủy stream quá nhanh thì bị đóng kết nối kèm một cảnh báo: cho phép dồn tối đa 200 lần, sau đó 20 lần mỗi giây. Chỉ tính stream do client hủy, không tính stream do server, upstream hoặc proxy kết thúc.
+- Mỗi stream có bộ đệm nhận riêng: 256 KiB từ client, 1 MiB từ server. Bộ đệm của kết nối đủ cho mọi stream, nên một stream bị nghẽn không chặn stream khác. RAM không tăng theo kích thước body.
+- Dữ liệu được đẩy đi ngay, theo cả hai chiều cùng lúc, để SSE và gRPC streaming chạy đúng. Chuyển trailer cả hai chiều, kể cả khi request có `Content-Length`. Response gRPC chỉ có trailer không bị thêm header.
+- Hủy một stream chỉ ảnh hưởng stream đó, ở cả hai phía. Sau GOAWAY, stream mới dùng kết nối mới, stream server còn nhận thì chạy tới hết.
+- Không gửi PING định kỳ, vì một số server gRPC cắt client gửi PING nhiều.
+- Hạn chế đã biết của `net/http`: server hủy stream giữa chừng thì client luôn thấy mã `INTERNAL_ERROR`; trailer của request HTTP/2 mà client không khai báo trước trong header `trailer` bị bỏ; stream có khai báo trailer mà gửi `Proxy-Authorization` trong trailer bị từ chối; server HTTP/2 trả sớm status từ 300 trở lên thì phần body còn lại của request không được gửi tiếp.
 
 ## 8. Ghi flow
 
@@ -216,7 +240,8 @@ capture:
 - Giữ tối đa `max_body_bytes` đầu tiên của mỗi chiều, đúng như trên đường truyền, không giải nén. `size` là dung lượng thật, `truncated` cho biết bản ghi bị cắt. Dữ liệu chuyển đi luôn đầy đủ.
 - Văn bản UTF-8 ghi vào `body`, dữ liệu khác vào `body_base64`.
 - `state` là `done`, `interrupted` (kèm `interrupted_by`: `client`, `server` hoặc `proxy`), `failed` (không có response) hoặc `open`. Flow chưa xong sau 10 giây được ghi trước một dòng `open` không có body; dòng cuối cùng `id` thay thế nó.
-- Không ghi: header proxy đã xóa (trừ `Alt-Svc` của response, vẫn được ghi) hoặc `net/http` tự thêm, thứ tự header, trailer, request bị proxy từ chối trước khi gửi.
+- `client_proto` và `server_proto` là giao thức thật ở mỗi phía, như `HTTP/2` hoặc `HTTP/1.1`. Không có `server_proto` nếu lỗi xảy ra trước khi biết giao thức. Với HTTP thường qua upstream `http://` hoặc `https://`, đây là giao thức của upstream. `v` vẫn là 1.
+- Không ghi: header proxy đã xóa (trừ `Alt-Svc` của response, vẫn được ghi) hoặc `net/http` tự thêm, thứ tự header, trailer, request bị proxy từ chối trước khi gửi, gồm cả 421.
 - Host khớp `passthrough` không bao giờ có trong file: tunnel không đi qua bộ ghi, và request HTTP thường hoặc đã giải mã không được ghi nếu host trong CONNECT, SNI, URL hoặc header `Host` khớp.
 - `capture.hosts` so với host trong CONNECT, SNI và URL. Host không khớp vẫn được giải mã và chuyển tiếp bình thường.
 
@@ -232,6 +257,7 @@ capture:
 
 - `proxy flows list [-file F] [-host MẪU] [-n 50]` liệt kê, có path nhưng không có query.
 - `proxy flows show [-file F] ID` in chi tiết với body đã giải nén (gzip, deflate, br, zstd). Tối đa 10 MiB sau giải nén, và báo khi bị cắt. Body nhị phân chỉ in loại và dung lượng.
+- `flows show` in giao thức của hai phía. File ghi từ v0.1 không có thông tin này thì in `not recorded`.
 - `proxy flows show -body request|response [-out FILE] ID` xuất nguyên body đã giải nén, tối đa 100 MiB và báo khi bị cắt. Không xuất ra terminal.
 - Mọi ký tự điều khiển trong dữ liệu từ client và server được đổi thành dạng nhìn thấy được.
 
@@ -282,5 +308,16 @@ Thứ tự làm: M1, M2, M3, M4, M5, M4b. Tới khi xong M4b, proxy chỉ đư�
 **M4b. Xác thực client** (làm sau M5)
 - Bổ sung trường cấu hình cho xác thực client (chốt khi lập kế hoạch mốc này).
 - Chỉ khi bật xác thực client mới được nghe địa chỉ ngoài loopback.
+
+**v0.2. HTTP/2 cho host được giải mã**
+- Làm theo mục 4, 5 và phần HTTP/2 của mục 7. `go.mod` và `go.sum` không đổi.
+- Test đủ bốn tổ hợp giao thức của client và server, qua mọi loại upstream.
+- Test đếm số kết nối tới upstream với `reuse_connections` là `true` và `false`, và chứng minh hai client không dùng chung kết nối.
+- Test chứng minh request không bị gửi lặp sau GOAWAY, REFUSED_STREAM, RST_STREAM và kết nối đứt.
+- Test 421, giới hạn stream, header và tốc độ hủy. Server hủy 500 stream liên tiếp thì kết nối client không bị đóng.
+- Test một stream nghẽn không chặn stream khác, trailer, gRPC, SSE, hủy từng stream và không rò goroutine.
+- Test 1 GB mỗi chiều qua HTTP/2 mà RAM không tăng theo kích thước body.
+- Test file flow ghi đúng giao thức và file v0.1 vẫn đọc được.
+- Test `passthrough` không đổi: ClientHello tới server giống hệt từng byte.
 
 Mọi mốc phải qua `go test -race ./...` và `go vet ./...`. Test dùng server và proxy giả chạy local, không phụ thuộc Internet.

@@ -138,6 +138,14 @@ func TestStartupCountsPassthroughHosts(t *testing.T) {
 	}
 }
 
+func TestStartupCountsHTTP1OnlyHosts(t *testing.T) {
+	newHome(t)
+	path := writeConfig(t, "listen: 127.0.0.1:0\ndefault: direct\ntls:\n  http1_only: [a.example, \"*\"]\n")
+	if out, err := runBriefly(t, "-config", path); err != nil || !strings.Contains(out, "HTTPS decryption: on, 0 passthrough hosts, 2 http1_only hosts") {
+		t.Errorf("%v\n%s", err, out)
+	}
+}
+
 func TestPassthroughEverythingCreatesNoCA(t *testing.T) {
 	home := newHome(t)
 	path := writeConfig(t, "listen: 127.0.0.1:0\ndefault: direct\ntls:\n  passthrough: [\"*\"]\n")

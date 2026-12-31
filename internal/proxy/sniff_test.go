@@ -369,7 +369,7 @@ func TestSilentCloseSuggestsPinningAfterThreeTimes(t *testing.T) {
 func TestHTTP2OnlyClientIsNotCalledPinning(t *testing.T) {
 	real := newPKI(t)
 	o := newOrigin(t, "", goodCert(t, real, targetName), okHandler)
-	e := startDecrypt(t, decryptOptions{real: real})
+	e := startDecrypt(t, decryptOptions{real: real, http1Only: []string{targetName}})
 	if _, err := e.tls(t, o.named(), &tls.Config{ServerName: targetName, RootCAs: e.pool, NextProtos: []string{"h2"}}); err == nil {
 		t.Fatal("handshake succeeded")
 	}

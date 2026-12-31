@@ -238,6 +238,7 @@ rm -r ~/proxy-debug
 listen: 127.0.0.1:8080
 tls:
   passthrough: ["*.bank.example"]   # không giải mã các host này
+  http1_only: ["old.example"]       # giải mã nhưng không dùng HTTP/2
 upstreams:
   office:
     url: http://proxy.example:3128
@@ -253,13 +254,43 @@ default: office
 ### `reuse_connections`
 
 - `true` (mặc định): các request trên cùng một kết nối của client dùng lại một kết nối tới upstream.
+- Khi client và server cùng dùng HTTP/2, các stream chạy cùng lúc cũng dùng chung một kết nối. Với server HTTP/1.1, mỗi request đang chạy chiếm một kết nối.
 - `false`: mỗi request mở một kết nối mới tới upstream, dùng cho rotating proxy đổi IP theo kết nối. Request sẽ chậm hơn vì phải nối và bắt tay TLS lại.
-- Khi `false`, **server đích thấy thêm header `Connection: close`** trong mỗi request HTTPS đã giải mã. Với HTTP thường, server đích thấy header này khi đi qua SOCKS5, còn khi đi qua `http://` hay `https://` thì upstream là bên thấy. Kết nối giữa client và proxy vẫn được giữ mở.
+- Khi `false`, mỗi kết nối client chỉ được chạy 32 request HTTP/2 cùng lúc thay vì 100, vì mỗi request là một kết nối tới upstream.
+- Khi `false`, **server đích thấy thêm header `Connection: close`** trong mỗi request HTTPS đã giải mã, trừ khi server dùng HTTP/2. Với HTTP thường, server đích thấy header này khi đi qua SOCKS5, còn khi đi qua `http://` hay `https://` thì upstream là bên thấy. Kết nối giữa client và proxy vẫn được giữ mở.
 - Host trong `passthrough` không bị ảnh hưởng: cả tunnel luôn dùng một kết nối.
 
 ### Khi kết nối bị đứt
 
 GET và HEAD được tự gửi lại tối đa một lần, nếu kết nối dùng lại bị đứt trước khi có phản hồi. Các method khác không bao giờ được tự gửi lại sau khi đã gửi: client nhận 502 và tự quyết định có thử lại không.
+
+Với HTTP/2, quy tắc này cũng áp dụng khi server hủy stream (RST_STREAM) hoặc đang đóng kết nối (GOAWAY). Nếu server báo chắc chắn chưa xử lý request, lý do trong 502 có câu `the server did not process the request`, và client gửi lại được mà không sợ bị xử lý hai lần.
+
+## HTTP/2
+
+Với host được giải mã, proxy dùng HTTP/2 hoặc HTTP/1.1 tùy theo client và server hỗ trợ gì. Hai phía độc lập với nhau. HTTP thường và kết nối tới upstream luôn là HTTP/1.1. Xem giao thức mà client đang dùng:
+
+```
+curl --cacert ca.pem -x http://127.0.0.1:8080 -so /dev/null -w '%{http_version}\n' https://example.com
+```
+
+Kết quả `2` là HTTP/2, `1.1` là HTTP/1.1. Trên Windows, thay `/dev/null` bằng `NUL`, và dùng `curl.exe`; bản curl có sẵn trong Windows có thể không hỗ trợ HTTP/2. Khi có ghi flow, `proxy flows show ID` in giao thức của cả hai phía:
+
+```
+Protocol  client HTTP/2, server HTTP/1.1
+```
+
+Nếu một host chạy sai qua HTTP/2, tắt HTTP/2 cho riêng host đó rồi khởi động lại proxy. `"*"` là tắt cho mọi host:
+
+```yaml
+tls:
+  http1_only: ["api.example.com", "*.old.example"]
+```
+
+- **421**: client gửi request của host khác trên kết nối này. Trình duyệt tự mở kết nối đúng rồi gửi lại.
+- WebSocket trên host được giải mã chưa chạy được: thêm host vào `passthrough`.
+- Log có `client cancels requests too quickly`: client đã hủy hơn 200 request gần như cùng lúc, nên kết nối của nó bị đóng. Request bị server hủy không được tính.
+- Đặc điểm TLS và HTTP/2 mà server thấy là của Go, không phải của trình duyệt. Một số trang chặn vì lý do này.
 
 ## Ghi flow
 

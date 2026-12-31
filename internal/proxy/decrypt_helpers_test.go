@@ -142,6 +142,7 @@ type decryptEnv struct {
 type decryptOptions struct {
 	real                  *pki // nil thì tạo mới
 	passthrough, insecure []string
+	http1Only             []string
 	handshake, idle       time.Duration
 	header                time.Duration // hạn nhận header của request
 	opts                  upstream.Options
@@ -187,6 +188,9 @@ func startDecrypt(t *testing.T, o decryptOptions) *decryptEnv {
 	if o.recorder != nil {
 		rec = o.recorder
 	}
+	// Chạy sau khi proxy dừng. net/http giữ kết nối bị ngắt thêm tối đa 2 phút, và qua đó giữ
+	// mọi body đã ghi trong RAM, làm sai số đo của các test bộ nhớ chạy sau.
+	t.Cleanup(e.flows.Clear)
 	e.testProxy = startProxy(t, options{
 		log:      e.log,
 		idle:     o.idle,
@@ -197,7 +201,7 @@ func startDecrypt(t *testing.T, o decryptOptions) *decryptEnv {
 		only:     o.only,
 		decrypt: &proxy.Decrypt{
 			CA: authority, RootCAs: o.real.pool, HandshakeTimeout: o.handshake,
-			Passthrough: hostList(t, o.passthrough), Insecure: hostList(t, o.insecure),
+			Passthrough: hostList(t, o.passthrough), Insecure: hostList(t, o.insecure), HTTP1Only: hostList(t, o.http1Only),
 		},
 	})
 	e.caKey = catest.ReadKey(t, filepath.Join(dir, "ca-key.pem"))

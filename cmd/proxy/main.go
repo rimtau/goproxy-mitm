@@ -68,18 +68,28 @@ func decryption(cfg *config.Config) (d *proxy.Decrypt, notes []string, err error
 	if d.Insecure, err = upstream.ParseHostList(cfg.InsecureHosts); err != nil {
 		return nil, nil, fmt.Errorf("config: tls.insecure_hosts%w", err)
 	}
+	if d.HTTP1Only, err = upstream.ParseHostList(cfg.HTTP1Only); err != nil {
+		return nil, nil, fmt.Errorf("config: tls.http1_only%w", err)
+	}
 	if d.Passthrough.All() {
 		return nil, []string{`HTTPS decryption: off (tls.passthrough contains "*")`}, nil
 	}
 	if d.CA, notes, err = openCA(); err != nil {
 		return nil, nil, err
 	}
+	status := "HTTPS decryption: on, " + countHosts(d.Passthrough, "passthrough")
+	if d.HTTP1Only.Len() > 0 {
+		status += ", " + countHosts(d.HTTP1Only, "http1_only")
+	}
+	return d, append([]string{status}, notes...), nil
+}
+
+func countHosts(l upstream.HostList, name string) string {
 	hosts := "hosts"
-	if d.Passthrough.Len() == 1 {
+	if l.Len() == 1 {
 		hosts = "host"
 	}
-	status := fmt.Sprintf("HTTPS decryption: on, %d passthrough %s", d.Passthrough.Len(), hosts)
-	return d, append([]string{status}, notes...), nil
+	return fmt.Sprintf("%d %s %s", l.Len(), name, hosts)
 }
 
 // openCapture mở file flow và gắn nó vào srv.
