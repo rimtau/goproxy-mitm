@@ -261,7 +261,17 @@ capture:
 - `proxy flows show -body request|response [-out FILE] ID` xuất nguyên body đã giải nén, tối đa 100 MiB và báo khi bị cắt. Không xuất ra terminal.
 - Mọi ký tự điều khiển trong dữ liệu từ client và server được đổi thành dạng nhìn thấy được.
 
-## 9. Các mốc và tiêu chí xong
+## 9. Cài đặt trên Ubuntu
+
+- Đẩy tag `v*` thì Actions chạy test, thử cài đặt, rồi tạo Release gồm file chạy cho linux/amd64, linux/arm64 và `SHA256SUMS`. Chỉ job tạo Release có quyền `contents: write`, và job đó không chạy mã của repo. Tag có dấu `-` là bản thử, `install.sh` không tải bản này.
+- `install.sh` kiểm tra SHA-256 trước khi thay đổi máy. Proxy chạy qua systemd bằng user hệ thống `goproxy`, chỉ ghi được vào `/var/lib/goproxy`.
+- Mật khẩu của upstream nằm trong file thuộc root, quyền `0600`, và không hiện trên màn hình, trong log hay trong tham số dòng lệnh.
+- Chạy lại `install.sh` là cập nhật: không hỏi lại, không đổi cấu hình, mật khẩu hay CA, kể cả với bản cài thủ công ở `/etc/goproxy` và `/var/lib/goproxy`. Lỗi thì quay lại trạng thái trước đó.
+- `uninstall.sh` hỏi riêng trước khi xóa CA, flow, và cấu hình cùng mật khẩu. Mặc định là giữ.
+- Hai script không cài CA vào hệ thống và không động tới dịch vụ hay file chạy không phải của goproxy-mitm.
+- Actions thử cài mới, cập nhật và gỡ trên máy Ubuntu thật cho mỗi pull request.
+
+## 10. Các mốc và tiêu chí xong
 
 Thứ tự làm: M1, M2, M3, M4, M5, M4b. Tới khi xong M4b, proxy chỉ được nghe địa chỉ loopback.
 
